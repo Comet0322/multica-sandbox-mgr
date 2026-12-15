@@ -93,8 +93,8 @@ func (c *Core) Restore(ctx context.Context) error {
 	return nil
 }
 
-// restorePodLocked holds a pod a previous run held, with the task it was
-// placed on or handed, if any. Callers hold c.mu.
+// restorePodLocked restores a pod and every task placed on or handed to it.
+// Callers hold c.mu.
 func (c *Core) restorePodLocked(p PodRow, tasks []*TaskRow) {
 	name := p.ID
 	if info, ok := c.pool.Pod(p.ID); ok && info.Name != "" {
@@ -124,7 +124,13 @@ func (c *Core) restorePodLocked(p PodRow, tasks []*TaskRow) {
 			c.history = append(c.history, l)
 		}
 	}
-	c.log.Info("pod restored", "pod_id", p.ID, "phase", p.Phase, "workspace_id", p.Tenant, "kind", p.Kind, "tasks", len(tasks))
+	log := c.log.With("pod_id", p.ID, "phase", p.Phase, "workspace_id", p.Tenant, "kind", p.Kind, "tasks", len(tasks))
+	if len(tasks) == 0 {
+		log.Info("pod restored")
+	}
+	for _, t := range tasks {
+		log.Info("pod restored", "task_id", t.ID, "task_state", t.State)
+	}
 }
 
 // restoreLooseLocked takes a task a previous run left on no pod it still
