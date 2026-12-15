@@ -1,5 +1,7 @@
 # Deployment guide
 
+For the upgrade from v0.4.0, see the [v0.5.0 migration guide](MIGRATION-v0.5.0.md).
+
 The manager runs Multica tasks on pods it creates through the Kubernetes API,
 one issue at a time per pod (see [ARCHITECTURE.md](ARCHITECTURE.md)). Toward
 Multica it is one account's local daemon: it serves every workspace that
