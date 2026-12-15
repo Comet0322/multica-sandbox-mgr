@@ -591,6 +591,15 @@ func (p *Policy) sortedPods() []*podState {
 // claimedOn (warm or idle) or else a warm or idle pod of the tenant, is then
 // to be deleted.
 func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podState) {
+	// A replacement or a claim whose actual key differs from the hint
+	// may consume an additional pod. Recheck the reservation at placement.
+	owner := p.sharedPod(ts.Tenant, ts.Key)
+	if owner != nil && owner.phase == PhaseRunning {
+		return owner, nil
+	}
+	if p.cfg.MaxPods > 0 && !p.mayTakePod(ts.Tenant) {
+		return nil, nil
+	}
 	free := func(pd *podState) bool {
 		return pd.tenants[ts.Tenant] && (pd.claim == nil || pd == claimedOn)
 	}
@@ -611,7 +620,7 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		}
 		return nil, false
 	}
-	if owner := p.sharedPod(ts.Tenant, ts.Key); owner != nil {
+	if owner != nil {
 		// A reservation is only a hint. A concurrent claim for this key may
 		// already have established ownership before this claim returned.
 		if owner.phase == PhaseHeld {

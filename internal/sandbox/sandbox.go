@@ -125,10 +125,14 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
-	Generation int
-	ID         PodID
-	Label      string
-	State      PodState
+	// Registering is true only once the prior incarnation was confirmed
+	// paused and a resume was requested. Generation then identifies the
+	// successor, which may register before the next running listing.
+	Registering bool
+	Generation  int
+	ID          PodID
+	Label       string
+	State       PodState
 	// CreatedAt is when the pod was created; LastSeen when its daemon last
 	// called the manager.
 	CreatedAt time.Time

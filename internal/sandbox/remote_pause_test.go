@@ -67,6 +67,9 @@ func TestRemotePausesAndResumes(t *testing.T) {
 	if got := stateOf(t, r, id); got != PodResuming {
 		t.Fatalf("after the resume asked: %s, want resuming", got)
 	}
+	if sp, ok := r.Pod(id); !ok || !sp.Registering || sp.Generation != 2 {
+		t.Fatalf("no successor registration window: %+v", sp)
+	}
 	r.tick(ctx)
 	if got := stateOf(t, r, id); got != PodHeld {
 		t.Fatalf("after the resume: %s, want held", got)

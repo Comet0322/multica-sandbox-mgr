@@ -1069,7 +1069,12 @@ func (pd *remotePod) info() PodInfo {
 	if pd.state == PodResuming && pd.after != "" {
 		state = PodPaused
 	}
-	return PodInfo{Generation: pd.gen, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
+	registering := state == PodResuming && !pd.askedAt.IsZero()
+	generation := pd.gen
+	if registering {
+		generation = max(generation, pd.serveGen)
+	}
+	return PodInfo{Registering: registering, Generation: generation, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
 }
 
 // PutFiles is not supported.

@@ -333,7 +333,7 @@ func (b backend) RegisterPod(ctx context.Context, podID string, reg multica.Regi
 		return resp, perr
 	}
 	sp, ok := p.svc.Pod(sandbox.PodID(podID))
-	if !ok || before.Generation != sp.Generation || !active(sp) {
+	if !ok || before.Generation != sp.Generation || (!active(sp) && !sp.Registering) {
 		p.mu.Unlock()
 		return resp, nil // heartbeat requests a fresh registration once running
 	}
