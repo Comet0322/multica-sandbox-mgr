@@ -197,9 +197,6 @@ func (c *Config) normalize() error {
 	if c.MaxConcurrentTasksPerIssue == 0 {
 		c.MaxConcurrentTasksPerIssue = 1
 	}
-	if c.Remote != nil && c.Remote.Runtime == "multica-locked" && c.MaxConcurrentTasksPerIssue > 1 {
-		return fmt.Errorf("multica-locked requires one task per sandbox: the gateway and git credential helper require a single current task")
-	}
 	if c.DispatchInterval < 0 {
 		return fmt.Errorf("wake interval must not be negative")
 	}

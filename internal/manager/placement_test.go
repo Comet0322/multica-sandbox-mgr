@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -299,9 +298,14 @@ func TestConcurrentChatTasksStillTakeSeparatePods(t *testing.T) {
 	}
 }
 
-func TestLockedSandboxSingleTaskBinding(t *testing.T) {
-	_, err := manager.New(manager.Config{Remote: &sandbox.RemoteConfig{Runtime: "multica-locked"}, MaxConcurrentTasksPerIssue: 2}, nil)
-	if err == nil || !strings.Contains(err.Error(), "multica-locked") {
-		t.Fatalf("want locked runtime rejection, got %v", err)
+func TestLockedSandboxIssueConcurrency(t *testing.T) {
+	remote := testRemote()
+	remote.Runtime = "multica-locked"
+	_, err := manager.New(manager.Config{
+		MulticaURL: "http://127.0.0.1:1", PAT: patPool, Remote: remote,
+		TicketKey: harnessTicketKey, Store: newMemStore(), MaxConcurrentTasksPerIssue: 2,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

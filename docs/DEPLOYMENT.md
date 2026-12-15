@@ -331,9 +331,16 @@ If clean runtimes are enabled, new issues start on fresh pods so a later
 clean task cannot inherit another issue's files. Chat and unkeyed tasks
 still run one at a time per pod. Workspace quotas count pods.
 
-Keep the cap at one for gateway-backed runtimes. The gateway verifies a
-single current task per sandbox, and the git helper assumes one active
-credential. The manager refuses higher values for `multica-locked`.
+`multica-locked` also defaults to one task per issue. Raise the limit only
+when the gateway authenticates each request by task token and Git runs
+inside each task with its own `MULTICA_TOKEN` and working directory.
+Keep daemon repository warming and checkout disabled in this mode. The
+credential helper’s fallback for a tokenless daemon can pick another task’s
+token. Keep the limit at one for the legacy source-bound gateway
+(`GATEWAY_SANDBOX_RESOLVE_URL`), which expects a single current task.
+Concurrent tasks share a pod and filesystem, so only run mutually trusted
+tasks together.
+
 Use `/v1/leases` to see each active task and its sandbox ID. The pod
 inventory shows only the oldest task on each pod.
 
