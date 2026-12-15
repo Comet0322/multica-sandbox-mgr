@@ -257,7 +257,7 @@ func (c *Core) claimRound(ctx context.Context) {
 		}
 		tried = append(tried, policy.Target{Tenant: claim.Tenant, Kind: claim.Kind})
 		start := time.Now()
-		task, err := c.source.Claim(ctx, claim.Tenant, claim.Kind)
+		task, err := c.source.Claim(ctx, claim.Tenant, claim.Kind, claim.Pod)
 		c.timeClaim.since(start)
 		if err != nil {
 			// One tenant's upstream failing must not hold back the others.

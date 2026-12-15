@@ -24,6 +24,7 @@ import (
 
 	"sandbox-manager/internal/core"
 	"sandbox-manager/internal/multica"
+	"sandbox-manager/internal/policy"
 )
 
 // Config configures the simulated pool.
@@ -451,4 +452,9 @@ func randInt64N(n int64) int64 {
 // randFloat64 is a uniform number in [0, 1).
 func randFloat64() float64 {
 	return float64(randInt64N(1<<53)) / (1 << 53)
+}
+
+// CanClaim uses the simulated daemon’s registrations for every kind.
+func (p *Pool) CanClaim(pod, tenant string, _ policy.Kind) bool {
+	return slices.Contains(p.Tenants(pod), tenant)
 }

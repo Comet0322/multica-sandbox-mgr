@@ -202,7 +202,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.livePods = req.LivePods
 	p.trimStarting()
 	ds := p.placeWaiting()
-	if len(p.waiting) > 0 {
+	// A replacement that cannot take another tenant's reserved capacity
+	// must not prevent that tenant from claiming its own work.
+	replacing := len(p.waiting) > 0 && (p.cfg.MaxPods == 0 || p.mayTakePod(p.waiting[0].Tenant))
+	if replacing {
 		if !req.NoCapacity {
 			return append(ds, Acquire{})
 		}
@@ -223,14 +226,14 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if owner := p.pendingOwner(tg); owner != nil && owner.claim == nil && (owner.phase == PhaseRunning || take && owner.phase == PhaseLinger) {
 			pd = owner
 		}
-		if len(p.waiting) > 0 && (pd == nil || pd.phase != PhaseRunning) {
+		if replacing && (pd == nil || pd.phase != PhaseRunning) {
 			continue
 		}
 		if pd == nil && take && tg.Kind == KindPool {
 			pd = p.idlePod(tg.Tenant, nil)
 		}
 		if pd == nil && take {
-			pd = p.warmPod(tg.Tenant, nil)
+			pd = p.warmPod(tg.Tenant, tg.Kind, nil)
 		}
 		// With the budget full, a lingering pod takes the claim: a task of
 		// its key runs on it; any other waits, and the pod is paused for it.
@@ -258,6 +261,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			if !req.NoCapacity {
 				return append(ds, Acquire{})
 			}
+			continue
+		}
+		if !p.ready(pd, tg.Tenant, tg.Kind) {
 			continue
 		}
 		p.nextClaim++

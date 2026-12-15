@@ -247,7 +247,7 @@ func TestTenantsAndLosses(t *testing.T) {
 			}),
 		},
 		{
-			name:  "a task whose pod was lost before it started takes the next pod, or fails after the pod wait",
+			name:  "a task whose pod was lost before it started takes the next pod, or survives a long outage",
 			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: []step{
 				{do: requestKinds(pool{live: 1}, poolOnly, nil, "A"), want: []string{"claim A/pool id=1 pod=p1"}},
@@ -258,13 +258,14 @@ func TestTenantsAndLosses(t *testing.T) {
 			},
 		},
 		{
-			name:  "a waiting task fails after the pod wait",
+			name:  "a waiting task survives a long outage",
 			setup: setup(tenant("A", plain), warmPod("p1", "A")),
 			steps: []step{
 				{do: requestKinds(pool{live: 1}, poolOnly, nil, "A"), want: []string{"claim A/pool id=1 pod=p1"}},
 				{do: claimed(1, poolTask("a1", "A", "")), want: []string{"place a1 pod=p1"}},
 				{do: lost("p1")},
-				{after: 3*time.Minute + time.Second, do: tick(), want: []string{"fail a1 (no pod could take the task in time)"}},
+				{after: 3*time.Minute + time.Second, do: tick()},
+				{do: acquired("p2", "A"), want: []string{"place a1 pod=p2"}},
 			},
 		},
 		{

@@ -333,9 +333,9 @@ function renderSummary(v) {
 	broken.style.display = p.broken ? "block" : "none";
 	broken.textContent = p.broken ? "No pod starts; one pod at a time tries until one does: " + p.broken : "";
 	const problem = document.getElementById("problem");
-	const showProblem = p.problem && p.problem !== p.broken;
+	const showProblem = p.blocked || (p.problem && p.problem !== p.broken);
 	problem.style.display = showProblem ? "block" : "none";
-	problem.textContent = showProblem ? "Pods cannot be created or started: " + p.problem : "";
+	problem.textContent = [p.blocked && (p.waiting + " waiting (" + p.blocked + "), " + p.dispatchable + " available. " + p.advice), p.problem].filter(Boolean).join(" ");
 }
 
 function renderFailures(v) {

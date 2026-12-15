@@ -158,6 +158,11 @@ func (h *harness) runTask(id string, pods []*simPod) *simPod {
 	eventually(h.t, "a pod to pick up "+id, func() bool {
 		h.dispatch()
 		for _, p := range pods {
+			if p.h.svc != nil {
+				if sb, ok := p.h.svc.Get(p.id); ok && sb.Generation > 1 && p.heartbeat() == 404 {
+					p.startRaw()
+				}
+			}
 			if slices.Contains(p.pollBatch(), id) {
 				got = p
 				return true

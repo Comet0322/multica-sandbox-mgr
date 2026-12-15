@@ -107,7 +107,8 @@ func (f *fakeSandbox) Delete(_ context.Context, id sandbox.PodID, label sandbox.
 
 func (f *fakeSandbox) Adopt(context.Context, []sandbox.Held) error { return nil }
 
-func (f *fakeSandbox) Want(int) {}
+func (f *fakeSandbox) Want(int)                 {}
+func (f *fakeSandbox) Registered(sandbox.PodID) {}
 
 func (f *fakeSandbox) MarkTask(context.Context, sandbox.PodID, string) error { return nil }
 
@@ -409,6 +410,10 @@ func TestAResumedPodIsHandedItsTaskOnlyOnceItRuns(t *testing.T) {
 	}
 
 	svc.set("p1", sandbox.PodHeld) // the resumed pod runs
+	if got := pod.pollBatch(); len(got) > 0 || pod.heartbeat() != 404 {
+		t.Fatal("registration survived pause")
+	}
+	pod.startRaw()
 	h.dispatch()
 	if got := pod.pollBatch(); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("want t2 on the pod once it runs, got %v", got)

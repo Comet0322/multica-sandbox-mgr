@@ -5,6 +5,8 @@ import (
 	_ "embed"
 	"net/http"
 	"time"
+
+	"sandbox-manager/internal/core"
 )
 
 // The dispatch view: how the live pods are shared between the workspaces, as
@@ -48,14 +50,19 @@ type DispatchPod struct {
 
 // DispatchPool counts the pods by phase, against the budget.
 type DispatchPool struct {
-	Max      int `json:"max"`
-	Live     int `json:"live"`
-	Warm     int `json:"warm"`
-	Starting int `json:"starting"`
-	Running  int `json:"running"`
-	Held     int `json:"held"`
-	Idle     int `json:"idle"`
-	Failed   int `json:"failed"`
+	Dispatchable  int     `json:"dispatchable"`
+	Waiting       int     `json:"waiting"`
+	OldestSeconds float64 `json:"oldest_seconds"`
+	Blocked       string  `json:"blocked,omitempty"`
+	Advice        string  `json:"advice,omitempty"`
+	Max           int     `json:"max"`
+	Live          int     `json:"live"`
+	Warm          int     `json:"warm"`
+	Starting      int     `json:"starting"`
+	Running       int     `json:"running"`
+	Held          int     `json:"held"`
+	Idle          int     `json:"idle"`
+	Failed        int     `json:"failed"`
 	// Problem is why pods could not be created or started lately, such as
 	// no node capacity or an image that cannot be pulled.
 	Problem string `json:"problem,omitempty"`
@@ -152,7 +159,10 @@ type DispatchTotals struct {
 
 // Dispatch reports the pool's sharing now.
 func (m *Manager) Dispatch() DispatchView {
-	view := m.core.View()
+	return m.dispatch(m.core.View())
+}
+
+func (m *Manager) dispatch(view core.View) DispatchView {
 	now := m.clock.Now()
 	tasks := map[string][]DispatchTask{}
 	for tenant, queued := range view.Queued {
@@ -181,7 +191,9 @@ func (m *Manager) Dispatch() DispatchView {
 	for ws, e := range ended {
 		tasks[ws] = append(tasks[ws], e...)
 	}
-	return dispatchView(m.Inventory(), tasks, now)
+	v := dispatchView(m.inventory(view), tasks, now)
+	m.supply(&v)
+	return v
 }
 
 // dispatchView reads the sharing out of an inventory.

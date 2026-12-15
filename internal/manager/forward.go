@@ -68,6 +68,13 @@ func newForwardTransport() http.RoundTripper {
 // follower that takes over meanwhile serves the request itself.
 func (r *Replica) Gate(listener string, h http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		// Scrapes describe the local replica. Never forward a follower's
+		// scrape as another copy of the leader's queues.
+		if listener == ListenerAdmin && req.URL.Path == "/metrics" && req.Method == http.MethodGet && r.state().role != leading {
+			w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+			fmt.Fprintln(w, "sandbox_manager_leader 0")
+			return
+		}
 		switch req.URL.Path {
 		case "/healthz":
 			h.ServeHTTP(w, req)

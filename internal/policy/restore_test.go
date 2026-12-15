@@ -79,12 +79,13 @@ func TestRestoredPods(t *testing.T) {
 			},
 		},
 		{
-			name:  "a restored task on no pod waits for one, and fails when none comes in time",
+			name:  "a restored task on no pod waits for one, even through a long outage",
 			setup: setup(tenant("A", plain)),
 			steps: []step{
 				{do: restoredTask(poolTask("a1", "A", "issue:1"))},
 				{do: busy("A"), want: []string{"busy"}},
-				{after: 4 * time.Minute, do: tick(), want: []string{"fail a1 (no pod could take the task in time)"}},
+				{after: 4 * time.Minute, do: tick()},
+				{do: acquired("p2", "A"), want: []string{"place a1 pod=p2"}},
 			},
 		},
 		{

@@ -394,7 +394,7 @@ func (s *Source) Pending(ctx context.Context, tenant string, kind policy.Kind) (
 
 // Claim claims at most one task from a workspace's runtimes. A task the
 // server returns without an ID is left for the server to hand out again.
-func (s *Source) Claim(ctx context.Context, tenant string, kind policy.Kind) (*core.Task, error) {
+func (s *Source) Claim(ctx context.Context, tenant string, kind policy.Kind, pod string) (*core.Task, error) {
 	ws := s.ws.get(tenant)
 	if ws == nil {
 		return nil, fmt.Errorf("workspace %s is not served", tenant)
@@ -404,6 +404,12 @@ func (s *Source) Claim(ctx context.Context, tenant string, kind policy.Kind) (*c
 		return nil, fmt.Errorf("workspace %s has no %s runtimes", tenant, kind)
 	}
 	ids := rt.IDs()
+	// Only claim runtimes this incarnation actually advertised.
+	if filter, ok := s.pods.(interface {
+		FilterRuntimes(string, string, []string) []string
+	}); ok {
+		ids = filter.FilterRuntimes(pod, tenant, ids)
+	}
 	if len(ids) == 0 {
 		return nil, nil // not registered yet
 	}
@@ -676,3 +682,13 @@ func (s *Source) Workspaces() (served, draining []WorkspaceView) {
 
 // LastSync is the outcome of the latest listing; nil before the first.
 func (s *Source) LastSync() *SyncStatus { return s.ws.syncStatus() }
+
+// RuntimeIDs returns the current upstream identities for a claim target.
+func (s *Source) RuntimeIDs(tenant string, kind policy.Kind) []string {
+	if ws := s.ws.get(tenant); ws != nil {
+		if rt := ws.of(kind); rt != nil {
+			return rt.IDs()
+		}
+	}
+	return nil
+}
