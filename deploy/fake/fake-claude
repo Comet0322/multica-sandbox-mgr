@@ -287,11 +287,13 @@ fi
 [ -z "${SANDBOX_FAKE_LOCKED:-}" ] || bound="$bound$(locked_checks "$issue")"
 note="no issue ID in prompt"
 if [ -n "$issue" ]; then
-	if multica issue comment add "$issue" ${parent:+--parent "$parent"} --content "sandbox-fake: agent ran in $(hostname) with skill $(ls "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')earlier task files $left, note ${SANDBOX_FAKE_NOTE:-unset}$branch$bound">/tmp/comment.log 2>&1; then
+	comment_log=$(mktemp "${TMPDIR:-/tmp}/comment.XXXXXXXX") || exit 1
+	if multica issue comment add "$issue" ${parent:+--parent "$parent"} --content "sandbox-fake: agent ran in $(hostname) with skill $(ls "$HOME/.claude/skills" 2>/dev/null | tr '\n' ' ')earlier task files $left, note ${SANDBOX_FAKE_NOTE:-unset}$branch$bound">"$comment_log" 2>&1; then
 		note="commented on $issue"
 	else
-		note="comment failed: $(tail -n 1 /tmp/comment.log)"
+		note="comment failed: $(tail -n 1 "$comment_log")"
 	fi
+	rm -f "$comment_log"
 fi
 case "${SANDBOX_FAKE_SLEEP:-}" in '' | *[!0-9]*) ;; *) sleep "$SANDBOX_FAKE_SLEEP" ;; esac
 case "${SANDBOX_FAKE_MEMORY:-}" in '' | *[!0-9]*) ;; *)

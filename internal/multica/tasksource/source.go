@@ -387,7 +387,7 @@ func (s *Source) Pending(ctx context.Context, tenant string, kind policy.Kind) (
 	}
 	list := make([]policy.Pending, 0, len(tasks))
 	for _, t := range tasks {
-		list = append(list, policy.Pending{ID: t.ID, Priority: t.Priority, CreatedAt: t.Created(), Status: t.Status})
+		list = append(list, policy.Pending{ID: t.ID, Key: (multica.ClaimedTask{IssueID: t.IssueID}).Key(), Priority: t.Priority, CreatedAt: t.Created(), Status: t.Status})
 	}
 	return list, nil
 }

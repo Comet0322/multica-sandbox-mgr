@@ -117,24 +117,20 @@ func (c *Core) nextLocked(podID string) (t *TaskRow, again bool) {
 	if pd == nil {
 		return nil, false
 	}
-	if t := handedLocked(pd); t != nil {
-		return t, true
+	for _, l := range pd.leases {
+		if l.State == TaskHanded && (c.cfg.TaskSlots == 1 || l.retry) {
+			return l.TaskRow, true
+		}
+	}
+	// Multi-slot daemons poll again while preparing a previous task.
+	// Each handoff already consumes a slot, even before its start report.
+	if len(pd.leases) >= c.cfg.TaskSlots {
+		return nil, false
 	}
 	if len(pd.queue) > 0 {
 		return pd.queue[0], false
 	}
 	return nil, false
-}
-
-// handedLocked is the task the pod was handed and has not reported started,
-// nil when there is none.
-func handedLocked(pd *pod) *TaskRow {
-	for _, l := range pd.leases {
-		if l.State == TaskHanded {
-			return l.TaskRow
-		}
-	}
-	return nil
 }
 
 // endTaskLocked tells the policy a task is over and carries out what follows:
@@ -305,13 +301,17 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 		// Multica handed the task out again: the delivery the core holds was
 		// not started in time (a restart took long, say). The new delivery
 		// replaces it; the task keeps its place.
-		if t.State != TaskRunning {
+		if t.State != TaskRunning && t.Tenant == task.Tenant && t.Key == task.Key && t.Kind == task.Kind {
+			if l := c.leases[t.ID]; l != nil {
+				l.retry = true
+			}
 			t.Payload = task.Payload
 			c.saveTaskLocked(t)
 		}
 		c.applyLocked(c.policy.ClaimReturned(claim.ID, nil, false))
+		state := t.State
 		c.mu.Unlock()
-		c.log.Warn("claimed a task the core holds already; its new delivery replaces the old one", "task_id", task.ID, "workspace_id", task.Tenant, "state", t.State)
+		c.log.Warn("claimed a task the core holds already", "task_id", task.ID, "workspace_id", task.Tenant, "state", state)
 		c.settle(ctx)
 		return
 	}
@@ -326,9 +326,9 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 // Next hands the polling pod the task placed on it, nil when none is. The pod
 // gets a task only once the record says it was handed it: the task is marked
 // handed, the mark is written, and only then is the task the pod's. Until
-// then it stays placed, and the pod gets nothing and asks again. A task the
-// pod was handed and has not reported started is handed again, so a
-// response the pod never got, or a restart, costs nothing.
+// then it stays placed and the pod asks again. Single-slot daemons can retry
+// an unacknowledged handoff on every poll. With multiple slots only a new
+// upstream delivery permits a retry, since the daemon may still be preparing it.
 //
 // It never claims upstream: only the claim rounds do, against a pod the
 // core holds, so a polling pod with nothing placed on it causes no upstream
@@ -356,6 +356,7 @@ func (c *Core) Next(ctx context.Context, podID string, takes func(payload json.R
 		return nil // changed meanwhile; the pod asks again
 	}
 	if again {
+		c.leases[next.ID].retry = false
 		c.log.Info("task handed to its pod again", "pod_id", podID, "task_id", next.ID, "workspace_id", next.Tenant)
 		return next.Payload
 	}

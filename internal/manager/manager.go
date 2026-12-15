@@ -88,7 +88,9 @@ const (
 
 // Config configures a Manager.
 type Config struct {
-	MulticaURL string
+	// MaxConcurrentTasksPerIssue limits leases sharing an issue. Zero defaults to one.
+	MaxConcurrentTasksPerIssue int
+	MulticaURL                 string
 	// Store keeps the core's dispatch record, so a manager that restarts
 	// takes over from it (see Restore). Required.
 	Store core.Store
@@ -189,6 +191,15 @@ type Config struct {
 }
 
 func (c *Config) normalize() error {
+	if c.MaxConcurrentTasksPerIssue < 0 {
+		return fmt.Errorf("maximum concurrent tasks per issue must be positive")
+	}
+	if c.MaxConcurrentTasksPerIssue == 0 {
+		c.MaxConcurrentTasksPerIssue = 1
+	}
+	if c.Remote != nil && c.Remote.Runtime == "multica-locked" && c.MaxConcurrentTasksPerIssue > 1 {
+		return fmt.Errorf("multica-locked requires one task per sandbox: the gateway and git credential helper require a single current task")
+	}
 	if c.DispatchInterval < 0 {
 		return fmt.Errorf("wake interval must not be negative")
 	}
@@ -357,6 +368,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	noPause := false
 	if svc == nil && sim == nil && cfg.Remote != nil {
 		rc := *cfg.Remote
+		rc.TaskSlots = cfg.MaxConcurrentTasksPerIssue
 		rc.TicketKey = cfg.TicketKey
 		rc.Notify, rc.Audit, rc.Log, rc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
 		remote, err := sandbox.NewRemote(rc)
@@ -371,6 +383,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 			return nil, fmt.Errorf("the sandbox service needs a pod template (SANDBOX_POD_TEMPLATE)")
 		}
 		kc := *cfg.Kube
+		kc.TaskSlots = cfg.MaxConcurrentTasksPerIssue
 		kc.Notify, kc.Audit, kc.Log, kc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
 		kube, err := sandbox.NewKube(kc)
 		if err != nil {
@@ -382,6 +395,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	m.maxPods, m.noPause = maxPods, noPause
 	c, err := core.New(core.Config{
 		Log: log, Clock: m.clock, Audit: audit, Store: cfg.Store, RemovedReason: "workspace removed",
+		SharedKey: multica.IsIssueKey, TaskSlots: cfg.MaxConcurrentTasksPerIssue,
 		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, PodWait: podWait, Backoff: cfg.UpstreamBackoff,
 		DispatchInterval: cfg.DispatchInterval, ReconcileInterval: cfg.ReconcileInterval, LeaseMax: cfg.LeaseMax,
 		DrainTimeout: cfg.DrainTimeout, DrainPoll: cfg.DrainPoll,

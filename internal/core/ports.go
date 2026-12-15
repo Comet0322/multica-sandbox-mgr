@@ -108,7 +108,7 @@ const (
 	// has been handed it.
 	TaskPlaced TaskState = "placed"
 	// TaskHanded: handed to its pod's daemon, which has not reported it
-	// started. The pod is handed it again until it does.
+	// started. Next decides when to retry the handoff.
 	TaskHanded TaskState = "handed"
 	// TaskRunning: its pod reported it started.
 	TaskRunning TaskState = "running"

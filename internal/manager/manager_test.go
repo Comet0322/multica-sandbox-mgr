@@ -453,14 +453,15 @@ func TestALostPodFailsItsStartedTasksAndReplacesTheOthers(t *testing.T) {
 			issueTask(h, "t1", "issue-1")
 			leaseFake(t, h, a, "t1")
 			issueTask(h, "t2", "issue-1")
-			h.dispatch() // t2 is placed on pb, not picked up yet
+			h.dispatch() // t2 queues on pa behind t1
 			other.startRaw()
-			h.dispatch() // pc is acquired
+			h.dispatch() // pb is acquired
 
 			svc.set("pa", sandbox.PodLost)
 			c.tell(h.pool.Notifier(), "pa")
 			svc.set("pb", sandbox.PodLost)
 			c.tell(h.pool.Notifier(), "pb")
+			h.dispatch() // acquire pc for the surviving placement
 
 			eventually(t, "t1 failed upstream", func() bool {
 				msg, ok := h.upstream.failureOf("t1")

@@ -10,9 +10,9 @@ import (
 // held, which the pool adopts, and the tasks it claimed.
 //
 //   - A running task runs on.
-//   - A task placed on a pod, or handed to it and not reported started, is
-//     handed to that pod again. One whose payload the store could not read
-//     ends unreported, for Multica to hand out again, and its pod goes.
+//   - A placement keeps its queue position. A handed task keeps its lease
+//     and follows Next's retry rules. Unreadable payloads end unreported
+//     for Multica to hand out again.
 //   - A task on no pod waits for one.
 //   - A hold resumes with its remaining time, and an idle pod ages on; the
 //     pool keeps both paused, and every other pod running.
@@ -26,14 +26,14 @@ func (c *Core) Restore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// The task each running pod runs; a pod holds one at a time.
+	// Collect all placements in claim order before adopting their pods.
 	running := map[string]bool{}
 	for _, p := range rec.Pods {
 		if p.Phase == policy.PhaseRunning {
 			running[p.ID] = true
 		}
 	}
-	onPod := map[string]*TaskRow{}
+	onPod := map[string][]*TaskRow{}
 	var loose []*TaskRow
 	c.mu.Lock()
 	for i := range rec.Tasks {
@@ -49,8 +49,8 @@ func (c *Core) Restore(ctx context.Context) error {
 			c.log.Warn("restored task has no payload to hand its pod; it ends here, unreported", "task_id", t.ID, "pod_id", t.PodID, "workspace_id", t.Tenant)
 			t.State, t.EndedAt, t.EndReason = TaskEnded, c.now(), "its payload could not be read"
 			c.saveTaskLocked(t)
-		case running[t.PodID] && onPod[t.PodID] == nil:
-			onPod[t.PodID] = t
+		case running[t.PodID]:
+			onPod[t.PodID] = append(onPod[t.PodID], t)
 		default:
 			loose = append(loose, t)
 		}
@@ -76,7 +76,9 @@ func (c *Core) Restore(ctx context.Context) error {
 	}
 
 	c.mu.Lock()
+	count := len(loose)
 	for _, p := range kept {
+		count += len(onPod[p.ID])
 		c.restorePodLocked(p, onPod[p.ID])
 	}
 	for _, t := range loose {
@@ -84,7 +86,7 @@ func (c *Core) Restore(ctx context.Context) error {
 	}
 	c.recordLocked()
 	c.mu.Unlock()
-	c.log.Info("dispatch record restored", "pods", len(kept), "tasks", len(onPod)+len(loose), "failure_reports", c.PendingFailReports())
+	c.log.Info("dispatch record restored", "pods", len(kept), "tasks", count, "failure_reports", c.PendingFailReports())
 	// The failure reports go out once the core knows its tenants (see
 	// SetTenants): sent now, they would reach none.
 	_ = c.Flush(ctx)
@@ -93,7 +95,7 @@ func (c *Core) Restore(ctx context.Context) error {
 
 // restorePodLocked holds a pod a previous run held, with the task it was
 // placed on or handed, if any. Callers hold c.mu.
-func (c *Core) restorePodLocked(p PodRow, t *TaskRow) {
+func (c *Core) restorePodLocked(p PodRow, tasks []*TaskRow) {
 	name := p.ID
 	if info, ok := c.pool.Pod(p.ID); ok && info.Name != "" {
 		name = info.Name
@@ -103,20 +105,26 @@ func (c *Core) restorePodLocked(p PodRow, t *TaskRow) {
 	c.held[p.ID] = pd
 	c.recorded[p.ID] = p
 	info := policy.PodInfo{Phase: p.Phase, Tenant: p.Tenant, Kind: p.Kind, Key: p.Key, Since: p.Since, Until: p.Until}
-	if t != nil {
-		info.Task, info.Started = t.ID, t.State != TaskPlaced
+	if len(tasks) > 0 {
+		info.Task, info.Started = tasks[0].ID, tasks[0].State != TaskPlaced
+	}
+	c.applyLocked(c.policy.PodRestored(p.ID, info))
+	pd.leases = map[string]*lease{}
+	for i, t := range tasks {
+		if i > 0 {
+			c.policy.RestoreSibling(p.ID, t.Task.Task, t.State != TaskPlaced)
+		}
 		if t.State == TaskPlaced {
 			c.claimed[t.ID] = t
-			pd.queue = []*TaskRow{t}
+			pd.queue = append(pd.queue, t)
 		} else {
 			l := &lease{TaskRow: t, PodName: pd.Name, pod: pd}
-			pd.leases = map[string]*lease{t.ID: l}
+			pd.leases[t.ID] = l
 			c.leases[t.ID] = l
 			c.history = append(c.history, l)
 		}
 	}
-	c.applyLocked(c.policy.PodRestored(p.ID, info))
-	c.log.Info("pod restored", "pod_id", p.ID, "phase", p.Phase, "workspace_id", p.Tenant, "kind", p.Kind, "task_id", info.Task, "task_state", taskState(t))
+	c.log.Info("pod restored", "pod_id", p.ID, "phase", p.Phase, "workspace_id", p.Tenant, "kind", p.Kind, "tasks", len(tasks))
 }
 
 // restoreLooseLocked takes a task a previous run left on no pod it still
@@ -135,11 +143,4 @@ func (c *Core) restoreLooseLocked(t *TaskRow) {
 	c.saveTaskLocked(t)
 	c.applyLocked(c.policy.TaskRestored(t.Task.Task))
 	c.log.Info("task restored, waiting for a pod", "task_id", t.ID, "workspace_id", t.Tenant)
-}
-
-func taskState(t *TaskRow) TaskState {
-	if t == nil {
-		return ""
-	}
-	return t.State
 }

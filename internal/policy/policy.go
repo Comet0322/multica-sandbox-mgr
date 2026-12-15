@@ -3,8 +3,8 @@
 // whether a claim may have a pod, which pod is deleted when the budget is
 // full, and when held and idle pods end.
 //
-// A pod runs one task at a time. It is warm until its first task, then
-// belongs to that task's tenant and kind for good:
+// A pod serves one key at a time. It is warm until its first task, then
+// belongs to that task's tenant. A clean task makes the pod clean for good.
 //
 //   - running while it has a task;
 //   - lingering for its task's key, running, for the linger time once the
@@ -108,6 +108,10 @@ const (
 
 // Config configures a Policy.
 type Config struct {
+	// SharedKey selects keys that keep one pod for all their tasks.
+	SharedKey    func(string) bool
+	TaskSlots    int
+	CleanEnabled bool
 	// Now is the clock. Nil means time.Now.
 	Now func() time.Time
 	// HoldTimeout is how long a pod is held, paused, for its task's key
@@ -187,12 +191,11 @@ type podState struct {
 	// only their tasks.
 	tenants map[string]bool
 	phase   Phase
-	// tenant, kind and key are set by the pod's first task; key changes
-	// with each task.
+	// tenant is fixed. A clean placement keeps the pod exclusive to its key.
 	tenant string
 	kind   Kind
 	key    string
-	task   *taskState
+	tasks  []*taskState
 	claim  *claimInFlight
 	// since is when the pod was held, lingering or idle; until is when its
 	// hold or linger ends.
@@ -341,7 +344,7 @@ func (p *Policy) PodRestored(pod string, info PodInfo) []Decision {
 	p.pods[pod] = pd
 	if info.Phase == PhaseRunning {
 		ts := &taskState{Task: Task{ID: info.Task, Tenant: info.Tenant, Kind: info.Kind, Key: info.Key}, started: info.Started, pod: pd}
-		pd.task = ts
+		pd.tasks = append(pd.tasks, ts)
 		p.tasks[ts.ID] = ts
 	}
 	return p.placeWaiting()
@@ -379,7 +382,7 @@ func (p *Policy) PodLost(pod, failReason, endReason string) []Decision {
 	}
 	delete(p.pods, pod)
 	var ds []Decision
-	if ts := pd.task; ts != nil {
+	for _, ts := range pd.tasks {
 		ts.pod = nil
 		if ts.started {
 			delete(p.tasks, ts.ID)
@@ -398,14 +401,15 @@ func (p *Policy) PodLost(pod, failReason, endReason string) []Decision {
 // a warm or idle pod gives way, or the task waits for a pod.
 func (p *Policy) ResumeRefused(pod string) []Decision {
 	pd := p.pods[pod]
-	if pd == nil || pd.task == nil || pd.task.started {
+	if pd == nil || len(pd.tasks) == 0 || slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.started }) {
 		return nil
 	}
-	ts := pd.task
-	pd.task = nil
+	for _, ts := range pd.tasks {
+		p.wait(ts)
+	}
+	pd.tasks = nil
 	now := p.cfg.Now()
 	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
-	p.wait(ts)
 	if p.cfg.MaxPods == 0 {
 		return nil // the pool keeps the budget: the next event places it
 	}
@@ -436,7 +440,10 @@ func (p *Policy) TaskEnded(id, reason string) []Decision {
 	if pd == nil {
 		return append(ds, p.placeWaiting()...)
 	}
-	pd.task = nil
+	pd.tasks = slices.DeleteFunc(pd.tasks, func(t *taskState) bool { return ts == t })
+	if len(pd.tasks) > 0 {
+		return ds
+	}
 	now := p.cfg.Now()
 	_, served := p.tenants[pd.tenant]
 	switch hold := p.holdTimeout(pd.tenant); {
@@ -533,8 +540,8 @@ func (p *Policy) Pod(id string) (PodInfo, bool) {
 		return PodInfo{}, false
 	}
 	info := PodInfo{Phase: pd.phase, Tenant: pd.tenant, Kind: pd.kind, Key: pd.key, Claimed: pd.claim != nil, Since: pd.since, Until: pd.until}
-	if pd.task != nil {
-		info.Task, info.Started = pd.task.ID, pd.task.started
+	if len(pd.tasks) > 0 {
+		info.Task, info.Started = pd.tasks[0].ID, pd.tasks[0].started
 	}
 	return info, true
 }
@@ -623,6 +630,17 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		}
 		return nil, false
 	}
+	if owner := p.sharedPod(ts.Tenant, ts.Key); owner != nil {
+		// A reservation is only a hint. A concurrent claim for this key may
+		// already have established ownership before this claim returned.
+		if owner.phase == PhaseHeld {
+			if w, ok := resumable(); ok {
+				return owner, w
+			}
+			return nil, nil
+		}
+		return owner, nil
+	}
 	if ts.Key != "" {
 		for _, pd := range p.sortedPods() {
 			if pd.phase == PhaseLinger && pd.tenant == ts.Tenant && pd.kind == ts.Kind && pd.key == ts.Key && free(pd) {
@@ -639,7 +657,9 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 	}
 	// An idle pod keeps the tenant's files and leaves the warm pods to
 	// others.
-	if ts.Kind == KindPool {
+	// When clean runtimes are enabled, a later clean task of the issue
+	// must never inherit an unrelated key's files.
+	if ts.Kind == KindPool && !(p.cfg.CleanEnabled && p.shared(ts.Key)) {
 		if pd := p.idlePod(ts.Tenant, claimedOn); pd != nil {
 			return pd, nil
 		}
@@ -695,8 +715,12 @@ func (p *Policy) put(pd, giveWay *podState, ts *taskState) []Decision {
 		ds = append(ds, p.delete(giveWay, Delete{Pod: giveWay.id, Reason: reasonGiveWay}))
 	}
 	paused := pd.phase.Paused()
-	pd.phase, pd.task, pd.since, pd.until = PhaseRunning, ts, time.Time{}, time.Time{}
-	pd.tenant, pd.kind, pd.key = ts.Tenant, ts.Kind, ts.Key
+	pd.tasks = append(pd.tasks, ts)
+	pd.phase, pd.since, pd.until = PhaseRunning, time.Time{}, time.Time{}
+	pd.tenant, pd.key = ts.Tenant, ts.Key
+	if pd.kind != KindClean {
+		pd.kind = ts.Kind
+	}
 	ts.pod, ts.waitingSince = pd, time.Time{}
 	p.tasks[ts.ID] = ts
 	ds = append(ds, Place{Task: ts.ID, Tenant: ts.Tenant, Pod: pd.id})
@@ -733,4 +757,31 @@ func (p *Policy) placeWaiting() []Decision {
 	}
 	p.waiting = still
 	return ds
+}
+
+func (p *Policy) shared(key string) bool {
+	return key != "" && p.cfg.SharedKey != nil && p.cfg.SharedKey(key)
+}
+
+// sharedPod finds the oldest live owner, including while paused or resuming.
+// Tenant and key are persisted on the pod independently of its tasks.
+func (p *Policy) sharedPod(tenant, key string) *podState {
+	if !p.shared(key) {
+		return nil
+	}
+	var owner *podState
+	for _, pd := range p.pods {
+		if pd.tenant == tenant && pd.key == key && (owner == nil || pd.seq < owner.seq) {
+			owner = pd
+		}
+	}
+	return owner
+}
+
+// RestoreSibling attaches another durable placement to a restored pod.
+func (p *Policy) RestoreSibling(pod string, t Task, started bool) {
+	pd := p.pods[pod]
+	ts := &taskState{Task: t, started: started, pod: pd}
+	pd.tasks = append(pd.tasks, ts)
+	p.tasks[t.ID] = ts
 }

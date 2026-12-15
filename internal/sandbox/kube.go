@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,10 +29,7 @@ const (
 	// PodTokenEnv is the environment variable the pod's entrypoint reads its
 	// pod token from.
 	PodTicketEnv = "SANDBOX_POD_TOKEN"
-	// MaxTasksEnv is the daemon's task slot count, which the service sets to
-	// one whatever the template says. The manager hands a task that has not
-	// started to its pod again on the pod's next claim; a daemon with a free
-	// slot would claim while it prepares the task and run it twice.
+	// MaxTasksEnv is the daemon's task slot count, set by the manager.
 	MaxTasksEnv = "MULTICA_DAEMON_MAX_CONCURRENT_TASKS"
 	// PodHostname is the hostname of a pod whose template sets none. Without
 	// it the hostname would be the pod's name, which agents print into what
@@ -64,6 +62,8 @@ const (
 
 // KubeConfig configures a KubeService.
 type KubeConfig struct {
+	// TaskSlots overrides the daemon capacity. Zero defaults to one.
+	TaskSlots int
 	// Client reaches the Kubernetes API.
 	Client kubernetes.Interface
 	// Namespace is where the pods are created.
@@ -441,7 +441,7 @@ func (k *KubeService) podObject(pd *kubePod) *corev1.Pod {
 			env = append(env, e)
 		}
 	}
-	c.Env = append(env, corev1.EnvVar{Name: PodTicketEnv, Value: pd.ticket}, corev1.EnvVar{Name: MaxTasksEnv, Value: "1"})
+	c.Env = append(env, corev1.EnvVar{Name: PodTicketEnv, Value: pd.ticket}, corev1.EnvVar{Name: MaxTasksEnv, Value: strconv.Itoa(max(1, k.cfg.TaskSlots))})
 	return obj
 }
 

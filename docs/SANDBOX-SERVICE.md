@@ -30,8 +30,9 @@ runtime in the service's configuration decides all of them.
 At a create the manager draws a nonce, puts it in the sandbox's metadata
 (`sandbox-manager/nonce`), and derives the pod token from it with
 `SANDBOX_PAYLOAD_KEY_FILE`. The token goes in the create's `env` as
-`SANDBOX_POD_TOKEN`, with `MULTICA_DAEMON_MAX_CONCURRENT_TASKS=1`: a pod runs
-one task at a time. The daemon in the pod presents the token to the manager.
+`SANDBOX_POD_TOKEN`, with `MULTICA_DAEMON_MAX_CONCURRENT_TASKS` set to
+`SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` (default one). Only tasks from
+the same issue in the same workspace can run together. The daemon in the pod presents the token to the manager.
 
 A restarted manager, or a new leader, lists its sandboxes and derives each
 token again from its nonce: it knows its pods again without storing a token.

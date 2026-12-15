@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,8 +24,11 @@ const (
 // Config configures a Core. The policy settings are passed to the policy
 // (see policy.Config).
 type Config struct {
-	Log   *slog.Logger
-	Clock *Clock
+	// SharedKey selects keys that keep one pod for all their tasks.
+	SharedKey func(string) bool
+	TaskSlots int
+	Log       *slog.Logger
+	Clock     *Clock
 	// Audit receives the audit records; nil writes none.
 	Audit *AuditLog
 	// Store keeps the dispatch record (required).
@@ -142,6 +146,7 @@ func New(cfg Config) (*Core, error) {
 	if cfg.DispatchInterval == 0 {
 		cfg.DispatchInterval = DefaultDispatchInterval
 	}
+	cfg.TaskSlots = max(1, cfg.TaskSlots)
 	cfg.Kinds = policy.KindsOrPool(cfg.Kinds)
 	if cfg.LeaseMax == 0 {
 		cfg.LeaseMax = DefaultLeaseMax
@@ -158,6 +163,9 @@ func New(cfg Config) (*Core, error) {
 		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
 	pol, err := policy.New(policy.Config{
 		Now:           c.now,
+		SharedKey:     cfg.SharedKey,
+		TaskSlots:     cfg.TaskSlots,
+		CleanEnabled:  slices.Contains(cfg.Kinds, policy.KindClean),
 		RemovedReason: cfg.RemovedReason,
 		HoldTimeout:   cfg.HoldTimeout,
 		Linger:        cfg.Linger,

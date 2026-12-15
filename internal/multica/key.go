@@ -1,13 +1,20 @@
 package multica
 
-import "sandbox-manager/internal/policy"
+import (
+	"strings"
+
+	"sandbox-manager/internal/policy"
+)
+
+// IsIssueKey identifies the persisted keys whose active pod is shared.
+func IsIssueKey(key string) bool { return strings.HasPrefix(key, "issue:") && len(key) > len("issue:") }
 
 // Key is the key a task's pod is held for: its issue, else its chat session,
 // empty for neither.
 func (t ClaimedTask) Key() string {
 	switch {
-	case t.IssueID != "":
-		return "issue:" + t.IssueID
+	case strings.TrimSpace(t.IssueID) != "":
+		return "issue:" + strings.TrimSpace(t.IssueID)
 	case t.ChatSessionID != "":
 		return "chat:" + t.ChatSessionID
 	}

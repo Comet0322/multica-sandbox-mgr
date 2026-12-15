@@ -1,7 +1,7 @@
 # Deployment guide
 
 The manager runs Multica tasks on pods it creates through the Kubernetes API,
-one task at a time per pod (see [ARCHITECTURE.md](ARCHITECTURE.md)). Toward
+one issue at a time per pod (see [ARCHITECTURE.md](ARCHITECTURE.md)). Toward
 Multica it is one account's local daemon: it serves every workspace that
 account belongs to, finds new ones by itself, and needs no workspace list
 (SIGHUP looks again at once).
@@ -14,7 +14,7 @@ Everything runs in one namespace:
 namespace
 ├── Multica: Postgres, the backend, the web app      (deploy/k8s/multica)
 ├── the manager: one Deployment and its Service        (deploy/k8s/manager.yaml)
-└── the pods the manager creates, one task each        (from the pod template)
+└── the pods the manager creates, one issue each        (from the pod template)
 
 a Postgres database of the manager's own: its dispatch record
 ```
@@ -116,12 +116,12 @@ none, the hostname `sandbox`. Everything else is the operator's:
   daemon's loopback health endpoint (`127.0.0.1:19514/health`). A pod whose
   daemon stops answering is killed, not restarted; its task fails and the pod
   is deleted.
-- **One task at a time.** The sandbox service sets
-  `MULTICA_DAEMON_MAX_CONCURRENT_TASKS=1` on the daemon, replacing any value
-  the template gives. The manager hands a task that has not started to its
-  pod again on the pod's next claim (after a lost answer or a manager
-  restart). A daemon with a free slot would claim while it prepares the task
-  and run it twice; with one slot it claims only while it runs nothing.
+- **Daemon slots.** The manager sets `MULTICA_DAEMON_MAX_CONCURRENT_TASKS`
+  to the issue cap when creating a sandbox, overriding the pod template.
+  Recreate existing sandboxes when changing the cap to update their daemon
+  settings. With multiple slots a daemon may poll while preparing a task.
+  The manager counts that handoff immediately and only repeats it on a new
+  upstream delivery. A single-slot daemon can retry on every poll.
 - **The hostname.** Without `spec.hostname` it is the pod's name, which
   agents print into what reaches Multica. Keep `sandbox`.
 - **Security.** The example passes Pod Security `restricted`: non-root,
@@ -270,6 +270,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |
+| `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` | `1` | Positive integer. Limits simultaneous task leases for one issue in one workspace. Extra tasks wait on that sandbox. |
 | `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting, running and idle. Held pods are paused and do not count. |
 | `SANDBOX_WARM_PODS` | `1` with `SANDBOX_SERVICE_URL`, else `2` | Ready pods kept that have served no one; with the sandbox service, more are bound as tasks queue, and the spares go after a minute. At least `1`, since the manager learns each workspace's runtimes from a pod's daemon (`0` is refused), and at most `SANDBOX_MAX_PODS`. |
 | `SANDBOX_POD_START_TIMEOUT` | `1m` | How long a new pod may take until its daemon calls the manager. Past it the pod is deleted, and pod creation backs off (10s, doubling up to 5m). Nothing was claimed for it, so no task fails. With the sandbox service the pod is a warm one whose image is pulled already, so a minute is ample. Creating pods from a template, the time includes pulling the pod image (about 1.5 GB with the agent CLIs) on a node that has not got it: raise it there, or a cold node's pods time out and, three in a row, break the pods. |
@@ -305,7 +306,7 @@ Each one still set is ignored, with a warning at start
 | Variable | What it was |
 | --- | --- |
 | `SANDBOX_POOL_SIZE` | The declared pod count; the budget is `SANDBOX_MAX_PODS`. |
-| `SANDBOX_POD_CAPACITY` | Tasks per pod; a pod runs one task at a time. |
+| `SANDBOX_POD_CAPACITY` | Use `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` for issue concurrency. |
 | `SANDBOX_PLACEMENT`, `SANDBOX_PLACEMENT_WAIT` | The affinity rule and the wait for a pod after an eviction; a task's key is its issue, else its chat session. |
 | `SANDBOX_POD_MAX_LIFETIME`, `SANDBOX_POD_DRAIN_GRACE` | A pod's maximum lifetime and its drain grace. |
 | `SANDBOX_POOL_RESET_TIMEOUT`, `SANDBOX_POOL_HEARTBEAT_TIMEOUT`, `SANDBOX_POOL_LOST_RETENTION` | The reset and liveness of registered pods; pods are watched through Kubernetes. |
@@ -324,8 +325,17 @@ Each kind registers its own runtimes in every workspace, as a machine of its
 own upstream, so members choose by binding an agent to one.
 
 A task's **key** is its issue, else its chat session; a task with neither has
-no key and is never held. A pod runs one task at a time and never serves
-another department (workspace).
+no key and is never held. A pod never serves another workspace.
+Tasks of the same issue share a sandbox across agents and runtime kinds.
+If clean runtimes are enabled, new issues start on fresh pods so a later
+clean task cannot inherit another issue's files. Chat and unkeyed tasks
+still run one at a time per pod. Workspace quotas count pods.
+
+Keep the cap at one for gateway-backed runtimes. The gateway verifies a
+single current task per sandbox, and the git helper assumes one active
+credential. The manager refuses higher values for `multica-locked`.
+Use `/v1/leases` to see each active task and its sandbox ID. The pod
+inventory shows only the oldest task on each pod.
 
 - **Pool runtime.** A task takes its key's held pod, else an idle pod of
   its department, else a warm pod, else a new pod. Pool runtime pods are
@@ -335,7 +345,7 @@ another department (workspace).
 - **Clean runtime.** A task takes its key's held pod, else a warm pod, else a
   new pod. A clean pod never serves another key.
 
-When a task ends, its pod is held for the task's key for the hold timeout;
+When the final task ends and none are waiting, its pod is held for the task's key for the hold timeout;
 without a key, or with a hold timeout of `0`, a pool runtime pod becomes idle
 at once and a clean pod is deleted. When a hold ends, the pod is deleted,
 pool or clean. An idle pool runtime pod is deleted after

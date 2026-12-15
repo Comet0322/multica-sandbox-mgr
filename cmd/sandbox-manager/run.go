@@ -181,6 +181,16 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 			ReconcileInterval: reconcileInterval(),
 		},
 	}
+	const limitName = "SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE"
+	s.config.MaxConcurrentTasksPerIssue = 1
+	if raw := getenv(limitName); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n <= 0 || raw[0] == '+' {
+			fail("%s must be a positive integer", limitName)
+		} else {
+			s.config.MaxConcurrentTasksPerIssue = n
+		}
+	}
 	for _, name := range removedSettings {
 		if getenv(name) != "" {
 			s.warnings = append(s.warnings, multica.NoLongerUsed(name))
