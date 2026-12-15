@@ -273,7 +273,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` | `1` | Positive integer. Limits simultaneous task leases for one issue in one workspace. Extra tasks wait on that sandbox. |
 | `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting, running and idle. Held pods are paused and do not count. |
 | `SANDBOX_WARM_PODS` | `1` with `SANDBOX_SERVICE_URL`, else `2` | Ready pods kept that have served no one; with the sandbox service, more are bound as tasks queue, and the spares go after a minute. At least `1`, since the manager learns each workspace's runtimes from a pod's daemon (`0` is refused), and at most `SANDBOX_MAX_PODS`. |
-| `SANDBOX_POD_START_TIMEOUT` | `1m` | How long a new pod may take until its daemon calls the manager. Past it the pod is deleted, and pod creation backs off (10s, doubling up to 5m). Nothing was claimed for it, so no task fails. With the sandbox service the pod is a warm one whose image is pulled already, so a minute is ample. Creating pods from a template, the time includes pulling the pod image (about 1.5 GB with the agent CLIs) on a node that has not got it: raise it there, or a cold node's pods time out and, three in a row, break the pods. |
+| `SANDBOX_POD_START_TIMEOUT` | `1m` | How long a new pod may take until its daemon registers a runtime. Past it the pod is deleted and creation backs off (template mode 10s to 5m, remote mode 2s to 1m). Undelivered work waits for replacement capacity. With the sandbox service the pod is a warm one whose image is pulled already, so a minute is ample. Creating pods from a template, the time includes pulling the pod image (about 1.5 GB with the agent CLIs) on a node that has not got it: raise it there, or a cold node's pods time out and, three in a row, break the pods. |
 | `SANDBOX_POD_OWNER` | none | `deployment/<name>`: the Deployment in the namespace that owns every pod created from then on (see [Pod owner and Argo CD](#pod-owner-and-argo-cd)), normally the manager's own. Needs `get` on that Deployment; the manager does not start when it cannot read it. Unset, pods have no owner. |
 | `SANDBOX_POD_START_FAILURES` | `3` | How many pods in a row may fail to start for a passing reason (no node, the start timeout) before the pods count as [broken](#when-no-pod-starts). A failure that recurs on every pod (an image that cannot be pulled, refused credentials, a rejected template) breaks them at once. |
 | `SANDBOX_HOLD_TIMEOUT` | `12h` | How long a pod whose task ended is held, paused, for the task's key; the runtime's `paused_ttl` in the sandbox service caps it. `0` holds nothing. Overridable per workspace. |
@@ -562,8 +562,8 @@ When a replica becomes the leader, it reads the record and takes over:
   that pod again, and runs, once a pod has registered the workspace again
   (each does at its next heartbeat, every 15 seconds): until then the
   daemon's first call for the task would find its runtime unknown;
-- a task placed on no pod waits for one, as long as a new pod may take to
-  start;
+- a task placed on no pod waits for replacement capacity or terminal
+  reconciliation, independently of the pod start timeout;
 - a held pod stays paused, its hold going on with its remaining time, and
   an idle pod keeps running and ages on from when it became idle;
 - a pod the record holds that Kubernetes no longer has is lost at the first
@@ -819,6 +819,9 @@ flight were made against, not its held or idle pods.
    gives pods back as its running tasks end.
 
 ## Admin API and dispatch page
+
+For private per-replica Prometheus scrapes, alert rules and fault checks see
+[Dispatch monitoring](../deploy/monitoring/README.md).
 
 The admin listener serves, read-only:
 

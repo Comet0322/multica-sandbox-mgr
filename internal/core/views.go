@@ -65,6 +65,11 @@ type ClaimedView struct {
 // core's state.
 func (c *Core) View() View {
 	c.Touch()
+	return c.Snapshot()
+}
+
+// Snapshot reads local state without triggering lifecycle operations.
+func (c *Core) Snapshot() View {
 	live, _ := c.livePods()
 	c.mu.Lock()
 	defer c.mu.Unlock()

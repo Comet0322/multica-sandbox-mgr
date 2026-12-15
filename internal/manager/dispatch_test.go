@@ -118,11 +118,10 @@ func TestDispatchViewShowsEveryPodPhaseAndCreationFailures(t *testing.T) {
 	if v.Pool.Running != 1 || v.Pool.Held != 1 || v.Pool.Idle != 1 || v.Pool.Failed != 1 || v.Pool.Warm != 1 || v.Pool.Starting != 1 {
 		t.Errorf("pool %+v, want one pod in each phase", v.Pool)
 	}
-	if !strings.Contains(v.Pool.Problem, "record the sandbox failed") {
+	if !strings.Contains(v.Pool.Problem, "create: sandbox service HTTP 500, retry at") {
 		t.Errorf("problem %q, want the creation failure's reason", v.Pool.Problem)
 	}
-	// Newest first: the creations the service refused (it is asked again at
-	// every poll), then the pod's loss.
+	// Newest first: the creations the service refused, then the pod's loss.
 	f := v.Pool.Failures
 	if len(f) < 2 || f[0].Phase != "create" || f[0].Kind != "api" {
 		t.Fatalf("failures %+v, want the creation failures first", f)
@@ -151,7 +150,7 @@ func TestDispatchPageReadsTheViewItself(t *testing.T) {
 	if !strings.Contains(page, `fetch("v1/dispatch"`) || !strings.Contains(page, "10000") {
 		t.Fatal("the page must read /v1/dispatch every 10 seconds")
 	}
-	for _, shown := range []string{"warm", "starting", "running", "held", "idle", "failed", "Pods cannot be created or started", "p.reason", "p.kind"} {
+	for _, shown := range []string{"warm", "starting", "running", "held", "idle", "failed", "p.blocked", "p.dispatchable", "p.reason", "p.kind"} {
 		if !strings.Contains(page, shown) {
 			t.Errorf("the page does not show %q", shown)
 		}

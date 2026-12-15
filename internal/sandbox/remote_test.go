@@ -57,6 +57,10 @@ func TestRemoteLifecycle(t *testing.T) {
 	if _, ok := r.Authenticate("mpt_wrong"); ok {
 		t.Fatal("a wrong token authenticated")
 	}
+	if _, err := r.Create(ctx); !errors.Is(err, ErrNoCapacity) {
+		t.Fatal("token made pod dispatchable")
+	}
+	r.Registered(PodID(id))
 	got, err := r.Create(ctx)
 	if err != nil || string(got) != id {
 		t.Fatalf("create: %v %v", got, err)
@@ -89,7 +93,7 @@ func TestRemoteForgetsAListingThatFailed(t *testing.T) {
 	ctx := context.Background()
 	r.tick(ctx)
 	for _, sb := range f.Sandboxes() {
-		r.Authenticate(sb.Env[PodTicketEnv])
+		registerRemote(r, sb.Env[PodTicketEnv])
 	}
 	f.FailListings(true)
 	r.tick(ctx)
@@ -97,6 +101,7 @@ func TestRemoteForgetsAListingThatFailed(t *testing.T) {
 		t.Fatal("no problem shown while the listing fails")
 	}
 	f.FailListings(false)
+	r.cfg.Now = func() time.Time { return time.Now().Add(3 * time.Second) }
 	r.tick(ctx)
 	if p := r.Inventory().Problem; p != "" {
 		t.Fatalf("problem %q once the listing works again, want none", p)
@@ -112,7 +117,7 @@ func TestRemoteDelete(t *testing.T) {
 	for _, sb := range f.Sandboxes() {
 		ticket = sb.Env[PodTicketEnv]
 	}
-	id, _ := r.Authenticate(ticket)
+	id := registerRemote(r, ticket)
 	if _, err := r.Create(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -125,4 +130,10 @@ func TestRemoteDelete(t *testing.T) {
 	if _, ok := r.Authenticate(ticket); ok {
 		t.Fatal("a deleted pod's token still authenticates")
 	}
+}
+
+func registerRemote(r *RemoteService, ticket string) PodID {
+	id, _ := r.Authenticate(ticket)
+	r.Registered(id)
+	return id
 }

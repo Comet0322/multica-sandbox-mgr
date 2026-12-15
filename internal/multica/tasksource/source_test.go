@@ -149,7 +149,7 @@ func TestAWorkspaceIsClaimableOnlyOnceAPodRegisteredIt(t *testing.T) {
 	if got := s.Claimable(); len(got) != 1 || got[0] != wsA {
 		t.Fatalf("claimable after registration: %v", got)
 	}
-	task, err := s.Claim(context.Background(), wsA, policy.KindPool)
+	task, err := s.Claim(context.Background(), wsA, policy.KindPool, "pod")
 	if err != nil || task == nil {
 		t.Fatalf("claim: %v %v", task, err)
 	}

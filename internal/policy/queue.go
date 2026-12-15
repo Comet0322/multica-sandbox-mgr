@@ -230,7 +230,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			pd = p.idlePod(tg.Tenant, nil)
 		}
 		if pd == nil && take {
-			pd = p.warmPod(tg.Tenant, nil)
+			pd = p.warmPod(tg.Tenant, tg.Kind, nil)
 		}
 		// With the budget full, a lingering pod takes the claim: a task of
 		// its key runs on it; any other waits, and the pod is paused for it.
@@ -258,6 +258,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			if !req.NoCapacity {
 				return append(ds, Acquire{})
 			}
+			continue
+		}
+		if !p.ready(pd, tg.Tenant, tg.Kind) {
 			continue
 		}
 		p.nextClaim++

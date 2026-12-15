@@ -427,6 +427,11 @@ func (p *simPod) claimUntil(id string) []string {
 	p.h.t.Helper()
 	var got []string
 	eventually(p.h.t, "the pod to be handed "+id, func() bool {
+		if p.h.svc != nil {
+			if sb, ok := p.h.svc.Get(p.id); ok && sb.Generation > 1 && p.heartbeat() == 404 {
+				p.startRaw()
+			}
+		}
 		got = p.claimBatch()
 		return slices.Contains(got, id)
 	})

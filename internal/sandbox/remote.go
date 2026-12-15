@@ -15,6 +15,7 @@ import (
 	"net/url"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -48,7 +49,7 @@ type RemoteConfig struct {
 	TicketKey []byte
 	MaxPods   int
 	WarmPods  int
-	// StartTimeout bounds create to the daemon's first call.
+	// StartTimeout bounds create to successful daemon registration.
 	StartTimeout time.Duration
 	Notify       Notifier
 	Audit        AuditWriter
@@ -68,8 +69,11 @@ type RemoteConfig struct {
 // a restart cut off is made again and a pause or resume the service gave up
 // on is reported lost.
 type RemoteService struct {
-	cfg RemoteConfig
-	log *slog.Logger
+	// A sandbox can fail after an accepted create, before registration.
+	// Throttle this loop separately from lifecycle API failures.
+	startRetry Retry
+	cfg        RemoteConfig
+	log        *slog.Logger
 
 	mu        sync.Mutex
 	pods      map[PodID]*remotePod
@@ -78,15 +82,16 @@ type RemoteService struct {
 	wantUntil time.Time
 	// wanted is how many ready pods the caller's work in sight wants
 	// (Want), beyond which free pods are spares.
-	wanted  int
-	problem string
-	// listProblem is the problem a failed listing set, which the next
-	// listing that succeeds clears.
-	listProblem   string
-	prunedTotal   int
-	failures      []Failure
-	failureCounts map[FailureKind]int
-	creating      int
+	wanted          int
+	problem         string
+	retries         map[string]Retry
+	pendingNonce    string
+	ramp            int
+	operationErrors map[string]int
+	prunedTotal     int
+	failures        []Failure
+	failureCounts   map[FailureKind]int
+	creating        int
 }
 
 type remotePod struct {
@@ -111,6 +116,7 @@ type remotePod struct {
 	// call may predate it, so it does not call again. A resume's start
 	// timeout counts from askedAt.
 	askedAt, calledAt time.Time
+	transition        Retry
 	// ranSince is the service's time of the transition the sandbox was last
 	// listed running at outside a pause: a pause failure listed with it is
 	// an earlier pause's.
@@ -163,7 +169,7 @@ func NewRemote(cfg RemoteConfig) (*RemoteService, error) {
 		cfg.PollInterval = time.Second
 	}
 	return &RemoteService{cfg: cfg, log: cfg.Log, pods: map[PodID]*remotePod{}, tickets: map[string]PodID{},
-		failureCounts: map[FailureKind]int{}}, nil
+		retries: map[string]Retry{}, operationErrors: map[string]int{}, failureCounts: map[FailureKind]int{}}, nil
 }
 
 func (r *RemoteService) MaxPods() int                { return r.cfg.MaxPods }
@@ -233,7 +239,28 @@ func (sb remoteSandbox) why(fallback string) string {
 	return fallback
 }
 
-func (r *RemoteService) call(ctx context.Context, method, path string, body any, hdr map[string]string, out any) (int, error) {
+func (r *RemoteService) call(ctx context.Context, method, path string, body any, hdr map[string]string, out any) (code int, err error) {
+	defer func() {
+		if err == nil || method == http.MethodGet || path == "/sandboxes" {
+			return
+		}
+		op := "metadata"
+		switch {
+		case method == http.MethodDelete:
+			if code == 404 {
+				return
+			}
+			op = "delete"
+		case strings.HasSuffix(path, "/resume"):
+			op = "resume"
+		case strings.HasSuffix(path, "/pause"):
+			op = "pause"
+		case strings.HasSuffix(path, "/renew-expiration"):
+			op = "renew"
+		}
+		defer r.lock()()
+		r.operationErrors[op]++
+	}()
 	var rd io.Reader
 	if body != nil {
 		b, _ := json.Marshal(body)
@@ -253,16 +280,14 @@ func (r *RemoteService) call(ctx context.Context, method, path string, body any,
 		return 0, err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode/100 != 2 {
-		var e struct {
-			Message string `json:"message"`
-		}
-		_ = json.Unmarshal(raw, &e)
-		return resp.StatusCode, fmt.Errorf("sandbox service: %s %s: HTTP %d: %s", method, path, resp.StatusCode, e.Message)
+		return resp.StatusCode, &serviceError{resp.StatusCode, resp.Header.Get("Retry-After")}
 	}
-	if out != nil && len(raw) > 0 {
-		return resp.StatusCode, json.Unmarshal(raw, out)
+	if out != nil {
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		if err != nil || json.Unmarshal(raw, out) != nil {
+			return resp.StatusCode, errors.New("invalid sandbox service response")
+		}
 	}
 	return resp.StatusCode, nil
 }
@@ -281,6 +306,9 @@ func (r *RemoteService) list(ctx context.Context) (map[string]remoteSandbox, err
 		if _, err := r.call(ctx, http.MethodGet, "/sandboxes?pageSize=200&page="+strconv.Itoa(page)+"&metadata="+filter, nil, nil, &resp); err != nil {
 			return nil, err
 		}
+		if resp.Items == nil {
+			return nil, errors.New("missing sandbox list")
+		}
 		for _, sb := range resp.Items {
 			out[sb.ID] = sb
 		}
@@ -290,8 +318,13 @@ func (r *RemoteService) list(ctx context.Context) (map[string]remoteSandbox, err
 	}
 }
 
-func (r *RemoteService) create(ctx context.Context) {
-	nonce := randomHex(16)
+func (r *RemoteService) create(ctx context.Context) bool {
+	unlock := r.lock()
+	if r.pendingNonce == "" {
+		r.pendingNonce = randomHex(16)
+	}
+	nonce := r.pendingNonce
+	unlock()
 	ticket := r.ticketFor(nonce)
 	body := map[string]any{
 		"extensions": map[string]any{"runtime": r.cfg.Runtime},
@@ -302,15 +335,25 @@ func (r *RemoteService) create(ctx context.Context) {
 	_, err := r.call(ctx, http.MethodPost, "/sandboxes", body, map[string]string{"Idempotency-Key": nonce}, &sb)
 	defer r.lock()()
 	r.creating--
-	if err != nil {
-		r.failLocked(Failure{At: r.cfg.Now(), Phase: PhaseCreate, Kind: FailAPI, What: err.Error(), Advice: adviceAPI})
-		r.problem = err.Error()
-		return
+	if err == nil && sb.ID == "" {
+		err = errors.New("create returned no sandbox ID")
 	}
+	if err != nil {
+		r.failedLocked("create", err)
+		return false
+	}
+	r.createdLocked(sb, ticket)
+	return true
+}
+
+func (r *RemoteService) createdLocked(sb remoteSandbox, ticket string) {
+	delete(r.retries, "create")
+	r.pendingNonce = ""
 	r.seq++
 	id := PodID(sb.ID)
+	// The accepted sandbox starts at generation zero until its first bind.
 	r.pods[id] = &remotePod{id: id, ticket: ticket, seq: r.seq, state: PodStarting, createdAt: r.cfg.Now(),
-		lifetime: sb.lifetime(), gen: sb.generation()}
+		lifetime: sb.lifetime(), gen: max(1, sb.generation())}
 	r.tickets[ticket] = id
 	r.log.Info("pod requested", "pod", id)
 }
@@ -360,11 +403,16 @@ const (
 )
 
 func (r *RemoteService) tick(ctx context.Context) {
+	r.mu.Lock()
+	cooling := r.cfg.Now().Before(r.retries["list"].Until)
+	r.mu.Unlock()
+	if cooling {
+		return
+	}
 	remote, err := r.list(ctx)
 	if err != nil {
-		r.log.Warn("list sandboxes", "error", err.Error())
 		defer r.lock()()
-		r.problem, r.listProblem = err.Error(), err.Error()
+		r.failedLocked("list", err)
 		return
 	}
 	now := r.cfg.Now()
@@ -375,10 +423,16 @@ func (r *RemoteService) tick(ctx context.Context) {
 	}
 	var todos []todo
 	unlock := r.lock()
-	if r.problem == r.listProblem {
-		r.problem = ""
+	delete(r.retries, "list")
+	// A timed-out POST may already have committed. Reconcile even if demand fell.
+	if r.pendingNonce != "" {
+		for _, sb := range remote {
+			if sb.Metadata[remoteNonceKey] == r.pendingNonce {
+				r.createdLocked(sb, r.ticketFor(r.pendingNonce))
+				break
+			}
+		}
 	}
-	r.listProblem = ""
 	for _, pd := range r.pods {
 		if pd.state == PodLost {
 			if now.Sub(pd.lostAt) > DefaultLostRetention {
@@ -437,6 +491,15 @@ func (r *RemoteService) tick(ctx context.Context) {
 	for ready+r.creating+toCreate < want && live+r.creating+toCreate < r.cfg.MaxPods {
 		toCreate++
 	}
+	switch {
+	case now.Before(r.retries["create"].Until) || now.Before(r.startRetry.Until):
+		toCreate = 0
+	case r.ramp > 0 && toCreate > r.ramp:
+		toCreate = r.ramp
+		r.ramp++
+	case toCreate > 0:
+		r.ramp = 0
+	}
 	r.creating += toCreate
 	unlock()
 	for _, t := range todos {
@@ -457,7 +520,11 @@ func (r *RemoteService) tick(ctx context.Context) {
 		}
 	}
 	for i := 0; i < toCreate; i++ {
-		r.create(ctx)
+		if !r.create(ctx) {
+			defer r.lock()()
+			r.creating -= toCreate - i - 1
+			break
+		}
 	}
 }
 
@@ -469,6 +536,10 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		pd.gen = max(pd.gen, sb.generation())
 		if pd.lifetime == 0 {
 			pd.lifetime = sb.lifetime()
+		}
+		if state == remoteResuming && pd.state == PodResuming && pd.transition.Attempts > 0 {
+			pd.transition = Retry{}
+			pd.askedAt = now
 		}
 		if state == remoteRunning && (pd.state == PodStarting || pd.state == PodFree || pd.state == PodHeld) {
 			pd.ranSince = sb.Status.LastTransitionAt
@@ -488,6 +559,12 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		}
 		f := Failure{At: now, Pod: pd.id, Phase: PhaseRun, Kind: FailDeleted, What: why, Advice: adviceRunAgain}
 		if pd.state == PodStarting || pd.state == PodResuming {
+			if sb.Status.Reason == "NO_CAPACITY" {
+				f.Kind = FailUnschedulable
+			}
+			if pd.state == PodStarting {
+				r.startFailedLocked(now)
+			}
 			f.Phase = PhaseStart
 		}
 		r.failLocked(f)
@@ -500,11 +577,16 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 	}
 	switch pd.state {
 	case PodStarting:
+		pd.reason = "waiting for sandbox capacity and daemon connection"
+		if !pd.lastSeen.IsZero() {
+			pd.reason = "waiting for daemon registration"
+		}
 		if now.Sub(pd.createdAt) > r.cfg.StartTimeout {
 			f := Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout,
 				What: fmt.Sprintf("pod %s did not start within %s (sandbox %s)", pd.id, r.cfg.StartTimeout, state), Advice: adviceStartCheck}
 			r.failLocked(f)
 			r.problem = f.String()
+			r.startFailedLocked(now)
 			r.loseLocked(pd, f.String(), now)
 			return stepDrop, ""
 		}
@@ -525,7 +607,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			why := "the sandbox could not be paused: " + sb.why("the pause failed")
 			r.loseLocked(pd, why, now)
 			return stepLose, why
-		case state == remoteRunning && now.Sub(pd.calledAt) > askAgain:
+		case state == remoteRunning && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
 			pd.calledAt = now
 			return stepPause, ""
 		}
@@ -543,9 +625,10 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		case state == remoteRunning && (pd.gen >= pd.serveGen || pd.pauseGaveWay(sb)):
 			// A new incarnation runs, or the pause never happened and the
 			// one before still does: either way, files intact.
+			pd.transition = Retry{}
 			pd.state, pd.serveGen, pd.readyAt = PodHeld, pd.gen, now
 			r.log.Info("pod resumed", "pod", pd.id, "generation", pd.gen)
-		case !pd.askedAt.IsZero() && now.Sub(pd.askedAt) > r.cfg.StartTimeout:
+		case pd.transition.Attempts == 0 && !pd.askedAt.IsZero() && now.Sub(pd.askedAt) > r.cfg.StartTimeout:
 			why := fmt.Sprintf("the sandbox did not resume within %s (sandbox %s)", r.cfg.StartTimeout, state)
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailStartTimeout, What: why, Advice: adviceStartCheck})
 			r.loseLocked(pd, why, now)
@@ -557,7 +640,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			return stepLose, why
 		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
 			// Waits for the pause whose room it takes.
-		case state == remotePaused && now.Sub(pd.calledAt) > askAgain:
+		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
 			pd.after = ""
 			if pd.askedAt.IsZero() {
 				pd.askedAt = now
@@ -567,6 +650,12 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 		}
 	}
 	return stepNone, ""
+}
+
+func (r *RemoteService) startFailedLocked(now time.Time) {
+	r.startRetry.Until = now.Add(min(time.Minute, 2*time.Second<<min(5, r.startRetry.Attempts)))
+	r.startRetry.Attempts++
+	r.ramp = 1
 }
 
 func (r *RemoteService) loseLocked(pd *remotePod, why string, now time.Time) {
@@ -581,6 +670,15 @@ func (r *RemoteService) deleteRemote(ctx context.Context, id PodID) {
 	}
 }
 
+// Keep a retry local to its sandbox. A refused request to resume is
+// different from a resume accepted but taking too long to start.
+func (r *RemoteService) retryTransition(id PodID, state PodState, op string, err error) {
+	defer r.lock()()
+	if pd := r.pods[id]; pd != nil && pd.state == state {
+		pd.transition = nextRetry(r.cfg.Now(), op, pd.transition, err)
+	}
+}
+
 // pauseRemote asks the service to pause a sandbox. A refusal (the runtime
 // keeps no snapshot, the sandbox is in no state to pause) is returned; a
 // failed call is left to the next listing, which asks again.
@@ -589,9 +687,10 @@ func (r *RemoteService) pauseRemote(ctx context.Context, id PodID) error {
 	if err == nil {
 		return nil
 	}
-	if code/100 == 4 {
+	if code/100 == 4 && code != 429 && code != 408 {
 		return err
 	}
+	r.retryTransition(id, PodPausing, "pause", err)
 	r.log.Warn("pause sandbox; asked again at the next listing", "pod", id, "error", err.Error())
 	return nil
 }
@@ -619,7 +718,10 @@ func (r *RemoteService) pauseRefused(ctx context.Context, id PodID, err error) {
 // mid-task. A failed call is left to the next listing: one the service
 // refuses because the sandbox is still pausing included.
 func (r *RemoteService) resumeRemote(ctx context.Context, id PodID) {
-	if _, err := r.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(string(id))+"/resume", nil, nil, nil); err != nil {
+	if code, err := r.call(ctx, http.MethodPost, "/sandboxes/"+url.PathEscape(string(id))+"/resume", nil, nil, nil); err != nil {
+		if code == 0 || code == 429 || code == 408 || code >= 500 {
+			r.retryTransition(id, PodResuming, "resume", err)
+		}
 		r.log.Info("resume sandbox; asked again at the next listing", "pod", id, "error", err.Error())
 		return
 	}
@@ -627,6 +729,10 @@ func (r *RemoteService) resumeRemote(ctx context.Context, id PodID) {
 	life := time.Duration(0)
 	if pd := r.pods[id]; pd != nil {
 		life = pd.lifetime
+		if pd.transition.Attempts > 0 {
+			pd.transition = Retry{}
+			pd.askedAt = r.cfg.Now()
+		}
 	}
 	unlock()
 	if life <= 0 {
@@ -638,8 +744,7 @@ func (r *RemoteService) resumeRemote(ctx context.Context, id PodID) {
 	}
 }
 
-// Authenticate returns the pod holding the pod token; the first call makes
-// a starting pod ready.
+// Authenticate verifies identity only. Registration establishes readiness.
 func (r *RemoteService) Authenticate(ticket string) (PodID, bool) {
 	defer r.lock()()
 	id, ok := r.tickets[ticket]
@@ -652,12 +757,24 @@ func (r *RemoteService) Authenticate(ticket string) (PodID, bool) {
 	}
 	now := r.cfg.Now()
 	pd.lastSeen = now
+	return id, true
+}
+
+// Registered promotes a pod only after its daemon registered a runtime.
+func (r *RemoteService) Registered(id PodID) {
+	defer r.lock()()
+	pd := r.pods[id]
+	if pd == nil {
+		return
+	}
+	now := r.cfg.Now()
 	if pd.state == PodStarting {
-		pd.state, pd.readyAt = PodFree, now
+		pd.state, pd.readyAt, pd.reason = PodFree, now, ""
 		r.problem = ""
+		r.startRetry = Retry{}
 		r.log.Info("pod ready", "pod", pd.id, "after", now.Sub(pd.createdAt).Round(time.Millisecond).String())
 	}
-	return id, true
+
 }
 
 // askAgain is how long after a call to pause or resume a sandbox the
@@ -727,6 +844,7 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 		unlock()
 		return fmt.Errorf("pod %s is not held and running", id)
 	}
+	pd.transition = Retry{}
 	pd.state, pd.askedAt, pd.calledAt, pd.serveGen = PodPausing, r.cfg.Now(), r.cfg.Now(), pd.gen+1
 	unlock()
 	if err := r.pauseRemote(ctx, id); err != nil {
@@ -767,6 +885,7 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	// Resumed while still pausing, it keeps the room its pod still takes,
 	// and is resumed by the first listing that shows it paused: no resume
 	// was called yet, so its start timeout has not begun.
+	pd.transition = Retry{}
 	pd.state, pd.askedAt, pd.calledAt = PodResuming, time.Time{}, time.Time{}
 	if !pausing {
 		pd.askedAt, pd.calledAt = r.cfg.Now(), r.cfg.Now()
@@ -924,6 +1043,12 @@ func (r *RemoteService) Inventory() Inventory {
 	sort.Slice(list, func(i, j int) bool { return list[i].seq < list[j].seq })
 	inv := Inventory{Pods: make([]PodInfo, 0, len(list)), PrunedTotal: r.prunedTotal, Problem: r.problem,
 		FailureCounts: make(map[FailureKind]int, len(r.failureCounts))}
+	for _, op := range []string{"list", "create"} {
+		if state, ok := r.retries[op]; ok {
+			inv.Problem = state.Message
+			break
+		}
+	}
 	for i := len(r.failures) - 1; i >= 0; i-- {
 		inv.Failures = append(inv.Failures, r.failures[i])
 	}
@@ -944,7 +1069,7 @@ func (pd *remotePod) info() PodInfo {
 	if pd.state == PodResuming && pd.after != "" {
 		state = PodPaused
 	}
-	return PodInfo{ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
+	return PodInfo{Generation: pd.gen, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
 }
 
 // PutFiles is not supported.

@@ -21,7 +21,7 @@ func heldPod(t *testing.T, f *sandboxtest.Service, lost Notifier) (*RemoteServic
 		t.Fatalf("sandboxes %+v, want one warm", sbs)
 	}
 	ticket := sbs[0].Env[PodTicketEnv]
-	r.Authenticate(ticket)
+	registerRemote(r, ticket)
 	id, err := r.Create(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +315,7 @@ func clockedHeldPod(t *testing.T, f *sandboxtest.Service, lost Notifier, now *ti
 	}
 	ctx := context.Background()
 	r.tick(ctx)
-	r.Authenticate(f.Sandboxes()[0].Env[PodTicketEnv])
+	registerRemote(r, f.Sandboxes()[0].Env[PodTicketEnv])
 	id, err := r.Create(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -483,7 +483,7 @@ func waitingResume(t *testing.T, f *sandboxtest.Service, lost Notifier) (r *Remo
 	r.Want(3)
 	r.tick(ctx) // id paused; a third warm pod fills its room
 	for _, sb := range f.Sandboxes() {
-		r.Authenticate(sb.Env[PodTicketEnv])
+		registerRemote(r, sb.Env[PodTicketEnv])
 	}
 	other, err := r.Create(ctx)
 	if err != nil {

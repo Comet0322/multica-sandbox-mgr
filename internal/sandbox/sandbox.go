@@ -92,7 +92,7 @@ type Notifier interface {
 type PodState string
 
 const (
-	// PodStarting: created, its daemon has not called the manager yet.
+	// PodStarting: created, its daemon has not registered yet.
 	PodStarting PodState = "starting"
 	// PodFree: ready and held by no one; Create may return it.
 	PodFree PodState = "free"
@@ -125,9 +125,10 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
-	ID    PodID
-	Label string
-	State PodState
+	Generation int
+	ID         PodID
+	Label      string
+	State      PodState
 	// CreatedAt is when the pod was created; LastSeen when its daemon last
 	// called the manager.
 	CreatedAt time.Time

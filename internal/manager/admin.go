@@ -19,6 +19,9 @@ type adminSource interface {
 // must not be reachable from pods.
 func newAdminHandler(src adminSource) http.Handler {
 	mux := http.NewServeMux()
+	if m, ok := src.(*Manager); ok {
+		mux.HandleFunc("GET /metrics", m.metrics)
+	}
 	mux.HandleFunc("GET /v1/inventory", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, src.Inventory())
 	})

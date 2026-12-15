@@ -47,7 +47,6 @@ type Config struct {
 	MaxIdle time.Duration
 	MaxPods int
 	Backoff time.Duration
-	PodWait time.Duration
 
 	// DispatchInterval is the dispatch tick, the only place tasks are
 	// claimed. Zero means DefaultDispatchInterval.
@@ -162,6 +161,9 @@ func New(cfg Config) (*Core, error) {
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
 		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
 	pol, err := policy.New(policy.Config{
+		Ready: func(id, tenant string, k policy.Kind) bool {
+			return c.pool.CanClaim(id, tenant, k)
+		},
 		Now:           c.now,
 		SharedKey:     cfg.SharedKey,
 		TaskSlots:     cfg.TaskSlots,
@@ -173,7 +175,6 @@ func New(cfg Config) (*Core, error) {
 		MaxIdle:       cfg.MaxIdle,
 		MaxPods:       cfg.MaxPods,
 		Backoff:       cfg.Backoff,
-		PodWait:       cfg.PodWait,
 	})
 	if err != nil {
 		return nil, err

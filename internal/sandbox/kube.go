@@ -567,8 +567,7 @@ func (k *KubeService) deleteAPI(ctx context.Context, name string) {
 	}
 }
 
-// Authenticate returns the pod that holds the pod token. The first call
-// makes a starting pod ready: its daemon is up and reaches the manager.
+// Authenticate verifies identity only. Registration establishes readiness.
 func (k *KubeService) Authenticate(ticket string) (PodID, bool) {
 	defer k.lock()()
 	id, ok := k.tickets[ticket]
@@ -581,6 +580,17 @@ func (k *KubeService) Authenticate(ticket string) (PodID, bool) {
 	}
 	now := k.now()
 	pd.lastSeen = now
+	return id, true
+}
+
+// Registered promotes a pod only after its daemon registered a runtime.
+func (k *KubeService) Registered(id PodID) {
+	defer k.lock()()
+	pd := k.pods[id]
+	if pd == nil {
+		return
+	}
+	now := k.now()
 	if pd.state == PodStarting {
 		pd.state, pd.readyAt = PodFree, now
 		k.backoff, k.problem, k.startFailures = 0, "", 0
@@ -590,7 +600,7 @@ func (k *KubeService) Authenticate(ticket string) (PodID, bool) {
 		}
 		k.log.Info("pod ready", "pod", pd.id, "after", now.Sub(pd.createdAt).Round(time.Second).String())
 	}
-	return id, true
+
 }
 
 // Create acquires a ready pod no one holds, the one ready longest first. With
