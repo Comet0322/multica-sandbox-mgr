@@ -322,3 +322,19 @@ func TestStartupRejectsSettingsThePoolRefuses(t *testing.T) {
 		t.Fatalf("a bad Multica URL must stop startup, got %v", err)
 	}
 }
+
+func TestIssueConcurrency(t *testing.T) {
+	const key = "SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE"
+	for raw, want := range map[string]int{"": 1, "2": 2, "-1": 0, "0": 0, "1.5": 0, "many": 0, " 2": 0, "+2": 0, "999999999999999999999": 0} {
+		env := baseEnv()
+		env[key] = raw
+		s, err := loadSettings(envLookup(env))
+		if want == 0 {
+			if err == nil || !strings.Contains(err.Error(), key) {
+				t.Errorf("%q: %v", raw, err)
+			}
+		} else if err != nil || s.config.MaxConcurrentTasksPerIssue != want {
+			t.Errorf("%q: %d, %v", raw, s.config.MaxConcurrentTasksPerIssue, err)
+		}
+	}
+}

@@ -1,0 +1,23 @@
+groups:
+  - name: sandbox-manager
+    rules:
+      - alert: SandboxManagerLeadership
+        expr: (sum(sandbox_manager_leader{job="sandbox-manager"}) or vector(0)) != 1
+        for: 1m
+        annotations:
+          summary: Check manager replicas, scrape access and database leadership
+      - alert: SandboxManagerUnhealthy
+        expr: sandbox_manager_healthy{job="sandbox-manager"} == 0
+        for: 2m
+        annotations:
+          summary: Check manager upstream, store and pod startup health
+      - alert: SandboxDispatchBlocked
+        expr: (sandbox_manager_blocked{job="sandbox-manager"} == 1) and on(job,instance) (sandbox_manager_oldest_wait_seconds > 120)
+        for: 1m
+        annotations:
+          summary: 'Dispatch waiting on {{ $labels.reason }}. Inspect the private Dispatch page.'
+      - alert: SandboxQueueAging
+        expr: sandbox_manager_oldest_wait_seconds{job="sandbox-manager"} > 600
+        for: 2m
+        annotations:
+          summary: Check task limits, tenant quotas and daemon handoffs

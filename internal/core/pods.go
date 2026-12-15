@@ -26,6 +26,7 @@ type pod struct {
 	// createdAt is when the pod was created, readyAt when the core acquired
 	// it.
 	createdAt, readyAt time.Time
+	unregisteredSince  time.Time
 	// leases are the tasks the pod was handed, by task ID, and queue the
 	// claimed tasks the policy placed on it that it has not been handed yet.
 	leases map[string]*lease
@@ -233,6 +234,28 @@ func (c *Core) healHeldLocked() {
 	for _, id := range c.heldOrderLocked() {
 		if info, ok := c.pool.Pod(id); !ok || !info.State.Holds() {
 			c.podGoneLocked(id, "the pool no longer lends the pod", podLost(id, ""))
+			continue
+		} else if info.State != PodHeld {
+			c.held[id].unregisteredSince = time.Time{}
+			continue
+		}
+		// Recycle silent warm, idle or resumed pods without ever moving
+		// work already handed to the daemon. Allow time to register again.
+		pd := c.held[id]
+		pi, _ := c.policy.Pod(id)
+		tenants := c.pool.Tenants(id)
+		if len(pd.leases) > 0 || pi.Claimed || len(tenants) > 0 && (pi.Tenant == "" || slices.Contains(tenants, pi.Tenant)) {
+			pd.unregisteredSince = time.Time{}
+			continue
+		}
+		if pd.unregisteredSince.IsZero() {
+			pd.unregisteredSince = c.now()
+			continue
+		}
+		if c.now().Sub(pd.unregisteredSince) > time.Minute {
+			const reason = "daemon registration expired"
+			c.handBacks = append(c.handBacks, handBack{id: id, why: HandBack{Reason: reason}})
+			c.podGoneLocked(id, reason, podLost(id, reason))
 		}
 	}
 }

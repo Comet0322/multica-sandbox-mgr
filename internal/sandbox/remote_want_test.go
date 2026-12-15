@@ -26,7 +26,7 @@ func TestRemoteBindsWhatIsWantedAndLetsTheSparesGo(t *testing.T) {
 		t.Fatalf("sandboxes %d, want 4: as many as wanted, within the budget", n)
 	}
 	for _, sb := range f.Sandboxes() {
-		r.Authenticate(sb.Env[PodTicketEnv])
+		registerRemote(r, sb.Env[PodTicketEnv])
 	}
 	r.Want(0)
 	r.tick(ctx)
@@ -53,7 +53,7 @@ func TestRemoteLetsTheOlderSparesGoBesideOneInGrace(t *testing.T) {
 	ctx := context.Background()
 	ready := func() {
 		for _, sb := range f.Sandboxes() {
-			r.Authenticate(sb.Env[PodTicketEnv])
+			registerRemote(r, sb.Env[PodTicketEnv])
 		}
 	}
 	r.Want(3)

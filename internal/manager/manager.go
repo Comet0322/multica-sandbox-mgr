@@ -88,7 +88,9 @@ const (
 
 // Config configures a Manager.
 type Config struct {
-	MulticaURL string
+	// MaxConcurrentTasksPerIssue limits leases sharing an issue. Zero defaults to one.
+	MaxConcurrentTasksPerIssue int
+	MulticaURL                 string
 	// Store keeps the core's dispatch record, so a manager that restarts
 	// takes over from it (see Restore). Required.
 	Store core.Store
@@ -189,6 +191,12 @@ type Config struct {
 }
 
 func (c *Config) normalize() error {
+	if c.MaxConcurrentTasksPerIssue < 0 {
+		return fmt.Errorf("maximum concurrent tasks per issue must be positive")
+	}
+	if c.MaxConcurrentTasksPerIssue == 0 {
+		c.MaxConcurrentTasksPerIssue = 1
+	}
 	if c.DispatchInterval < 0 {
 		return fmt.Errorf("wake interval must not be negative")
 	}
@@ -350,13 +358,12 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	m := &Manager{cfg: cfg, log: log, clock: core.NewClock()}
 	audit := core.NewAuditLog(cfg.AuditLog, m.clock, func(err error) { log.Error("write audit record", "error", err) })
 	// maxPods is the budget the policy keeps; zero leaves it to the pool.
-	// podWait is how long a task that lost its pod before it started waits
-	// for another: as long as a new pod may take to start.
-	maxPods, podWait := 0, time.Duration(0)
+	maxPods := 0
 	// noPause: pod-template mode cannot pause a pod, so it holds no key.
 	noPause := false
 	if svc == nil && sim == nil && cfg.Remote != nil {
 		rc := *cfg.Remote
+		rc.TaskSlots = cfg.MaxConcurrentTasksPerIssue
 		rc.TicketKey = cfg.TicketKey
 		rc.Notify, rc.Audit, rc.Log, rc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
 		remote, err := sandbox.NewRemote(rc)
@@ -364,25 +371,27 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 			return nil, err
 		}
 		svc, m.podRun = remote, remote.Run
-		maxPods, podWait = remote.MaxPods(), remote.StartTimeout()
+		maxPods = remote.MaxPods()
 	}
 	if svc == nil && sim == nil {
 		if cfg.Kube == nil {
 			return nil, fmt.Errorf("the sandbox service needs a pod template (SANDBOX_POD_TEMPLATE)")
 		}
 		kc := *cfg.Kube
+		kc.TaskSlots = cfg.MaxConcurrentTasksPerIssue
 		kc.Notify, kc.Audit, kc.Log, kc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
 		kube, err := sandbox.NewKube(kc)
 		if err != nil {
 			return nil, err
 		}
 		svc, m.podRun = kube, kube.Run
-		maxPods, podWait, noPause = kube.MaxPods(), kube.StartTimeout(), true
+		maxPods, noPause = kube.MaxPods(), true
 	}
 	m.maxPods, m.noPause = maxPods, noPause
 	c, err := core.New(core.Config{
 		Log: log, Clock: m.clock, Audit: audit, Store: cfg.Store, RemovedReason: "workspace removed",
-		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, PodWait: podWait, Backoff: cfg.UpstreamBackoff,
+		SharedKey: multica.IsIssueKey, TaskSlots: cfg.MaxConcurrentTasksPerIssue,
+		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, Backoff: cfg.UpstreamBackoff,
 		DispatchInterval: cfg.DispatchInterval, ReconcileInterval: cfg.ReconcileInterval, LeaseMax: cfg.LeaseMax,
 		DrainTimeout: cfg.DrainTimeout, DrainPoll: cfg.DrainPoll,
 	})

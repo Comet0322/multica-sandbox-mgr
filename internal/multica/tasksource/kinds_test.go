@@ -149,7 +149,7 @@ func TestATaskIsOfTheKindItWasClaimedFor(t *testing.T) {
 		{policy.KindClean, "mgr-clean", "rt-mgr-clean"},
 		{policy.KindPool, "mgr", "rt-mgr"},
 	} {
-		task, err := s.Claim(context.Background(), wsA, c.kind)
+		task, err := s.Claim(context.Background(), wsA, c.kind, "pod")
 		if err != nil || task == nil {
 			t.Fatalf("claim %s: %v %v", c.kind, task, err)
 		}

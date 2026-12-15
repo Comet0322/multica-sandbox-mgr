@@ -39,8 +39,8 @@ type TaskSource interface {
 	// Claim claims at most one task from a tenant's runtimes of one kind;
 	// nil and no error when nothing is claimable. The task's Tenant is the
 	// one it belongs to, which the core checks against the tenant asked;
-	// its Kind is the kind claimed for.
-	Claim(ctx context.Context, tenant string, kind policy.Kind) (*Task, error)
+	// its Kind is the kind claimed for. Only runtimes of pod are eligible.
+	Claim(ctx context.Context, tenant string, kind policy.Kind, pod string) (*Task, error)
 	// Fail reports a claimed task as failed. An error means the report did
 	// not get through and is to be sent again; a report the upstream took,
 	// or refused for good, returns none.
@@ -108,7 +108,7 @@ const (
 	// has been handed it.
 	TaskPlaced TaskState = "placed"
 	// TaskHanded: handed to its pod's daemon, which has not reported it
-	// started. The pod is handed it again until it does.
+	// started. Next decides when to retry the handoff.
 	TaskHanded TaskState = "handed"
 	// TaskRunning: its pod reported it started.
 	TaskRunning TaskState = "running"
@@ -230,6 +230,8 @@ type Pool interface {
 	Pod(id string) (PodInfo, bool)
 	// Pods lists every pod the Pool knows, in creation order.
 	Pods() []PodInfo
+	// CanClaim checks fresh registrations for this pod and target.
+	CanClaim(pod, tenant string, kind policy.Kind) bool
 	// Tenants lists the tenants a pod can serve, sorted.
 	Tenants(pod string) []string
 	// Wake tells a pod a task is placed on it, when the pod can be told.

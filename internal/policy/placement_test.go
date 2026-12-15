@@ -165,3 +165,27 @@ func info(pod string) func(*policy.Policy) []string {
 		return []string{s}
 	}
 }
+
+// The claim that returns first establishes ownership, even when another
+// runtime already reserved a different warm pod for the same issue.
+func TestConcurrentSharedClaims(t *testing.T) {
+	run(t, []scenario{{
+		name: "reverse order across pool and clean",
+		cfg: func(c *policy.Config) {
+			c.SharedKey = func(k string) bool { return k == "issue:1" }
+			c.CleanEnabled = true
+		},
+		setup: setup(tenant("A", plain), warmPod("p1", "A"), warmPod("p2", "A")),
+		steps: []step{
+			{do: requestKinds(pool{live: 2}, []policy.Kind{policy.KindClean}, nil, "A"), want: []string{"claim A/clean id=1 pod=p1"}},
+			{do: requestKinds(pool{live: 2}, []policy.Kind{policy.KindPool}, nil, "A"), want: []string{"claim A/pool id=2 pod=p2"}},
+			{do: claimed(2, poolTask("b", "A", "issue:1")), want: []string{"place b pod=p2"}},
+			{do: claimed(1, cleanTask("a", "A", "issue:1")), want: []string{"place a pod=p2", "closed claim=1 pod=p1"}},
+			{do: started("a")},
+			{do: ended("a"), want: []string{"end-lease a (done)"}},
+			{do: info("p2"), want: []string{"running A/clean key=issue:1"}},
+			{do: started("b")},
+			{do: ended("b"), want: []string{"end-lease b (done)", "pause p2 after b"}},
+		},
+	}})
+}

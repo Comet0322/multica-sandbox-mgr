@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -23,8 +24,11 @@ const (
 // Config configures a Core. The policy settings are passed to the policy
 // (see policy.Config).
 type Config struct {
-	Log   *slog.Logger
-	Clock *Clock
+	// SharedKey selects keys that keep one pod for all their tasks.
+	SharedKey func(string) bool
+	TaskSlots int
+	Log       *slog.Logger
+	Clock     *Clock
 	// Audit receives the audit records; nil writes none.
 	Audit *AuditLog
 	// Store keeps the dispatch record (required).
@@ -43,7 +47,6 @@ type Config struct {
 	MaxIdle time.Duration
 	MaxPods int
 	Backoff time.Duration
-	PodWait time.Duration
 
 	// DispatchInterval is the dispatch tick, the only place tasks are
 	// claimed. Zero means DefaultDispatchInterval.
@@ -142,6 +145,7 @@ func New(cfg Config) (*Core, error) {
 	if cfg.DispatchInterval == 0 {
 		cfg.DispatchInterval = DefaultDispatchInterval
 	}
+	cfg.TaskSlots = max(1, cfg.TaskSlots)
 	cfg.Kinds = policy.KindsOrPool(cfg.Kinds)
 	if cfg.LeaseMax == 0 {
 		cfg.LeaseMax = DefaultLeaseMax
@@ -157,7 +161,13 @@ func New(cfg Config) (*Core, error) {
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
 		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
 	pol, err := policy.New(policy.Config{
+		Ready: func(id, tenant string, k policy.Kind) bool {
+			return c.pool.CanClaim(id, tenant, k)
+		},
 		Now:           c.now,
+		SharedKey:     cfg.SharedKey,
+		TaskSlots:     cfg.TaskSlots,
+		CleanEnabled:  slices.Contains(cfg.Kinds, policy.KindClean),
 		RemovedReason: cfg.RemovedReason,
 		HoldTimeout:   cfg.HoldTimeout,
 		Linger:        cfg.Linger,
@@ -165,7 +175,6 @@ func New(cfg Config) (*Core, error) {
 		MaxIdle:       cfg.MaxIdle,
 		MaxPods:       cfg.MaxPods,
 		Backoff:       cfg.Backoff,
-		PodWait:       cfg.PodWait,
 	})
 	if err != nil {
 		return nil, err

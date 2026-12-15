@@ -1,0 +1,4 @@
+[
+  {"token":"demo-alpha","task_id":"task-1","subject":"alice","expires_at":"2099-01-01T00:00:00Z","servers":["docs"]},
+  {"token":"demo-beta","task_id":"task-2","subject":"bob","expires_at":"2099-01-01T00:00:00Z","servers":["issues"]}
+]

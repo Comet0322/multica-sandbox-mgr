@@ -42,15 +42,20 @@ func (c *Core) ReconcileOnce(ctx context.Context) {
 	defer func() { <-retried }()
 	c.mu.Lock()
 	c.tickLocked()
-	held := make([]*lease, 0, len(c.leases))
+	held := make([]*TaskRow, 0, len(c.leases)+len(c.claimed))
 	for _, l := range c.leases {
-		held = append(held, l)
+		held = append(held, l.TaskRow)
+	}
+	// A task waiting behind its issue's cap may be cancelled upstream
+	// before the daemon ever sees it.
+	for _, t := range c.claimed {
+		held = append(held, t)
 	}
 	c.mu.Unlock()
 	c.settle(ctx)
 
 	type verdict struct {
-		l      *lease
+		l      *TaskRow
 		reason string
 	}
 	var mu sync.Mutex
@@ -70,10 +75,10 @@ func (c *Core) ReconcileOnce(ctx context.Context) {
 	}
 	c.mu.Lock()
 	for _, v := range ended {
-		if c.leases[v.l.ID] != v.l {
+		if c.taskLocked(v.l.ID) != v.l {
 			continue // ended meanwhile
 		}
-		c.log.Warn("lease ended by reconciliation", "task_id", v.l.ID, "workspace_id", v.l.Tenant, "pod_id", v.l.PodID, "reason", v.reason)
+		c.log.Warn("task ended by reconciliation", "task_id", v.l.ID, "workspace_id", v.l.Tenant, "pod_id", v.l.PodID, "reason", v.reason)
 		c.endTaskLocked(v.l.ID, v.reason)
 	}
 	c.mu.Unlock()

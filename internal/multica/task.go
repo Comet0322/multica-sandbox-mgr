@@ -62,6 +62,7 @@ func (t ClaimedTask) Email() string {
 
 // PendingTask is a task on a runtime's pending list.
 type PendingTask struct {
+	IssueID   string `json:"issue_id"`
 	ID        string `json:"id"`
 	Status    string `json:"status"`
 	Priority  int    `json:"priority"`

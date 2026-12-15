@@ -20,6 +20,7 @@ import (
 
 	"sandbox-manager/internal/core"
 	"sandbox-manager/internal/multica"
+	"sandbox-manager/internal/policy"
 	"sandbox-manager/internal/sandbox"
 )
 
@@ -29,6 +30,7 @@ type Service interface {
 	sandbox.Service
 	// Authenticate returns the pod that holds a pod token.
 	Authenticate(ticket string) (sandbox.PodID, bool)
+	Registered(sandbox.PodID)
 	// Inventory lists every pod with its state.
 	Inventory() sandbox.Inventory
 	// Pod reports one pod; false when the service does not know it.
@@ -61,6 +63,7 @@ type Source interface {
 	Served(id string) (string, bool)
 	Register(ctx context.Context, pod string, req multica.Registration) (map[string]json.RawMessage, string, *multica.PodError)
 	RuntimeServed(runtimeID string) bool
+	RuntimeIDs(string, policy.Kind) []string
 	RuntimeWorkspace(runtimeID string) (string, bool)
 	RuntimeGone(runtimeID string) bool
 	ModelsReported(runtimeID string, report []byte)
@@ -90,7 +93,9 @@ type Pool struct {
 	mu sync.Mutex
 	// registered are, by pod ID, the tenants each pod's daemon registered
 	// for, whether the core holds the pod or not.
-	registered map[string]map[string]struct{}
+	registered map[string]map[string]registration
+	stats      RegistrationStats
+	now        func() time.Time
 }
 
 // New returns the pool. Connect gives it the core and the source before it
@@ -102,7 +107,7 @@ func New(cfg Config) *Pool {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
-	p := &Pool{cfg: cfg, log: cfg.Log, svc: cfg.Service, registered: map[string]map[string]struct{}{}}
+	p := &Pool{now: time.Now, cfg: cfg, log: cfg.Log, svc: cfg.Service, registered: map[string]map[string]registration{}}
 	p.api = multica.NewDaemonAPI(multica.DaemonAPIConfig{
 		Log: cfg.Log, Now: cfg.Now, Wake: cfg.Wake, Backend: backend{p}, Forward: cfg.Client.Forward,
 	})
@@ -146,7 +151,11 @@ func (p *Pool) HandBack(ctx context.Context, pod string, why core.HandBack) erro
 
 // Pause has the sandbox service pause a pod.
 func (p *Pool) Pause(ctx context.Context, pod string) error {
-	return p.svc.Pause(ctx, sandbox.PodID(pod))
+	err := p.svc.Pause(ctx, sandbox.PodID(pod))
+	p.mu.Lock()
+	delete(p.registered, pod)
+	p.mu.Unlock()
+	return err
 }
 
 // Resume has the sandbox service resume a pod.
@@ -183,7 +192,10 @@ func (p *Pool) Pods() []core.PodInfo {
 	}
 	p.mu.Lock()
 	for id := range p.registered {
-		if !known[id] {
+		if known[id] {
+			continue
+		}
+		if _, ok := p.svc.Pod(sandbox.PodID(id)); !ok {
 			delete(p.registered, id)
 		}
 	}
@@ -216,26 +228,20 @@ func (p *Pool) Tenants(pod string) []string {
 	defer p.mu.Unlock()
 	out := make([]string, 0, len(p.registered[pod]))
 	for id := range p.registered[pod] {
-		out = append(out, id)
+		if p.currentLocked(pod, id, "", false) {
+			out = append(out, id)
+		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// Adopt takes over the pods the core held before it restarted: the sandbox
-// service holds those that still exist and deletes every other pod. Each
-// counts as registered for the workspace it serves until its daemon
-// registers again (see HeartbeatPod).
+// Adopt restores pods without trusting old registrations.
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	ids := make([]sandbox.Held, 0, len(pods))
-	p.mu.Lock()
 	for _, pd := range pods {
 		ids = append(ids, sandbox.Held{ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
-		if pd.Tenant != "" {
-			p.registered[pd.ID] = map[string]struct{}{pd.Tenant: {}}
-		}
 	}
-	p.mu.Unlock()
 	return p.svc.Adopt(ctx, ids)
 }
 
@@ -308,19 +314,48 @@ func (b backend) RuntimeServed(runtimeID string) bool { return b.p.source.Runtim
 // RegisterPod registers the pod's daemon for a workspace: the source
 // registers the workspace's runtimes upstream on the first pod's behalf and
 // answers, and the core learns the pod can serve the workspace. The
-// registration is kept whether or not the core holds the pod, for as long as
-// the pod exists.
+// registration must still match the pod generation after the upstream call.
 func (b backend) RegisterPod(ctx context.Context, podID string, reg multica.Registration) (map[string]json.RawMessage, *multica.PodError) {
+	start := b.p.now()
+	before, _ := b.p.svc.Pod(sandbox.PodID(podID))
 	resp, tenant, perr := b.p.source.Register(ctx, podID, reg)
-	if perr != nil {
-		return nil, perr
+	var refs []multica.RuntimeRef
+	_ = json.Unmarshal(resp["runtimes"], &refs)
+	p := b.p
+	p.mu.Lock()
+	p.stats.Requests++
+	p.stats.Seconds += p.now().Sub(start).Seconds()
+	if perr != nil || len(refs) == 0 {
+		p.stats.Failures++
+		p.stats.LastFailed = true
+		delete(p.registered[podID], reg.WorkspaceID)
+		p.mu.Unlock()
+		return resp, perr
 	}
-	b.p.mu.Lock()
-	if b.p.registered[podID] == nil {
-		b.p.registered[podID] = map[string]struct{}{}
+	sp, ok := p.svc.Pod(sandbox.PodID(podID))
+	if !ok || before.Generation != sp.Generation || (!active(sp) && !sp.Registering) {
+		p.mu.Unlock()
+		return resp, nil // heartbeat requests a fresh registration once running
 	}
-	b.p.registered[podID][tenant] = struct{}{}
-	b.p.mu.Unlock()
+	if p.registered[podID] == nil {
+		p.registered[podID] = map[string]registration{}
+	}
+	r := registration{generation: sp.Generation, seen: map[string]time.Time{}}
+	for _, rt := range refs {
+		if rt.ID != "" {
+			r.seen[rt.ID] = p.now()
+		}
+	}
+	if len(r.seen) == 0 {
+		p.stats.Failures++
+		p.stats.LastFailed = true
+		p.mu.Unlock()
+		return resp, nil
+	}
+	p.stats.LastFailed = false
+	p.registered[podID][tenant] = r
+	p.svc.Registered(sp.ID)
+	p.mu.Unlock()
 	b.p.core.PodServes(podID, tenant)
 	b.p.log.Info("pod daemon registered", "pod_id", podID, "workspace_id", tenant)
 	return resp, nil
@@ -339,7 +374,7 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 		// (daemon.isRuntimeNotFoundError).
 		return &multica.PodError{Status: http.StatusNotFound, Msg: "runtime not found: the runtime was deleted upstream; register again"}
 	}
-	if ws, ok := b.p.source.RuntimeWorkspace(runtimeID); !ok || !b.p.Registered(podID, ws) {
+	if ws, ok := b.p.source.RuntimeWorkspace(runtimeID); !ok || !b.p.heartbeat(podID, ws, runtimeID) {
 		// The daemon registered before the manager last started, so the
 		// manager does not know the runtime, or that the pod serves its
 		// workspace. The same answer makes it register again, which tells
@@ -353,10 +388,17 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 // run as held (one being paused, whose daemon still polls, or one whose
 // resumed incarnation the service has not reported yet) gets nothing.
 func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.RawMessage) bool) json.RawMessage {
-	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); ok && sp.State != sandbox.PodHeld {
+	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); !ok || sp.State != sandbox.PodHeld {
 		return nil
 	}
-	task := b.p.core.Next(ctx, podID, takes)
+	task := b.p.core.Next(ctx, podID, func(raw json.RawMessage) bool {
+		t, err := multica.ParseClaimed(raw)
+		if err != nil {
+			return false
+		}
+		ws, ok := b.p.source.RuntimeWorkspace(t.RuntimeID)
+		return ok && len(b.p.FilterRuntimes(podID, ws, []string{t.RuntimeID})) > 0 && takes(raw)
+	})
 	if task != nil {
 		b.p.markTask(ctx, podID, task)
 	}
@@ -398,10 +440,7 @@ func (b backend) ReposRoute(podID, workspaceID string) (*multica.Route, bool) {
 			return nil, false
 		}
 	}
-	b.p.mu.Lock()
-	_, ok := b.p.registered[podID][workspaceID]
-	b.p.mu.Unlock()
-	if !ok {
+	if !b.p.Registered(podID, workspaceID) {
 		return nil, false
 	}
 	return &multica.Route{AccountAuth: true}, true
@@ -445,12 +484,4 @@ func (b backend) TaskRoute(podID, taskID, action string) (*multica.Route, bool) 
 		b.p.core.TaskEnded(podID, taskID, reason)
 	}}
 	return route, true
-}
-
-// Registered reports whether the pod's daemon registered for the tenant.
-func (p *Pool) Registered(pod, tenant string) bool {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	_, ok := p.registered[pod][tenant]
-	return ok
 }

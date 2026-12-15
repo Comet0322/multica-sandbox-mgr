@@ -179,3 +179,18 @@ func TestALendingLimitOutsideTheGuaranteeIsRefused(t *testing.T) {
 		t.Errorf("SetTenant with the whole guarantee lent: %v", err)
 	}
 }
+
+func TestReplacementKeepsAnotherTenantsReservation(t *testing.T) {
+	run(t, []scenario{{
+		name:  "unplaced work cannot borrow a reserved pod or block its owner",
+		cfg:   budget(2),
+		setup: setup(tenant("a", policy.TenantSettings{Guarantee: 1}), tenant("b", plain), warmPod("p1", "a", "b"), warmPod("p2", "a", "b")),
+		steps: steps(claims(2, 1, "p1", poolTask("b1", "b", ""), "b"), []step{
+			{do: restoredTask(poolTask("b2", "b", ""))},
+			{do: pending("a", policy.KindPool, queued("a1", 0, 0))},
+			{do: requestKinds(full(2), poolOnly, nil, "a", "b"), want: []string{"claim a/pool id=2 pod=p2"}},
+			{do: claimed(2, poolTask("a1", "a", "")), want: []string{"place a1 pod=p2"}},
+			{do: ended("b1"), want: []string{"end-lease b1 (done)", "place b2 pod=p1"}},
+		}),
+	}})
+}

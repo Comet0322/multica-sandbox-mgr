@@ -153,11 +153,10 @@ func (c *Core) drainFrom(ctx context.Context, rec *tenant, gen int) {
 }
 
 // endDrainingLeases ends what is left of a removed tenant's leases when the
-// drain timeout passed, and fails those tasks upstream. Claimed tasks still
-// waiting for a pod lapse through the placement wait. A tenant that is served
-// again keeps its leases.
+// drain timeout passed, including tasks queued behind active siblings.
+// A tenant that is served again keeps its leases.
 func (c *Core) endDrainingLeases(ctx context.Context, rec *tenant) {
-	var ended []*lease
+	var ended []*TaskRow
 	c.mu.Lock()
 	if !rec.removed {
 		c.mu.Unlock()
@@ -165,12 +164,17 @@ func (c *Core) endDrainingLeases(ctx context.Context, rec *tenant) {
 	}
 	for _, l := range c.leases {
 		if l.Tenant == rec.id {
-			ended = append(ended, l)
+			ended = append(ended, l.TaskRow)
+		}
+	}
+	for _, t := range c.claimed {
+		if t.Tenant == rec.id {
+			ended = append(ended, t)
 		}
 	}
 	for _, l := range ended {
 		c.log.Warn("lease ended: workspace was removed and the drain timeout passed", "task_id", l.ID, "workspace_id", rec.id)
-		c.failLocked(l.TaskRow, "the workspace was removed from the sandbox pool while this task was running")
+		c.failLocked(l, "the workspace was removed from the sandbox pool while this task was running")
 		c.endTaskLocked(l.ID, "workspace removed from the configuration")
 	}
 	c.mu.Unlock()

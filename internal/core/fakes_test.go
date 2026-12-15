@@ -78,7 +78,7 @@ func (s *fakeSource) Pending(_ context.Context, tenant string, kind policy.Kind)
 	return out, nil
 }
 
-func (s *fakeSource) Claim(_ context.Context, tenant string, kind policy.Kind) (*core.Task, error) {
+func (s *fakeSource) Claim(_ context.Context, tenant string, kind policy.Kind, _ string) (*core.Task, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.claims = append(s.claims, tenant)
@@ -643,4 +643,9 @@ func (b *syncBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return string(b.buf)
+}
+
+// CanClaim uses the simulated daemon’s registrations for every kind.
+func (p *fakePool) CanClaim(pod, tenant string, _ policy.Kind) bool {
+	return slices.Contains(p.Tenants(pod), tenant)
 }

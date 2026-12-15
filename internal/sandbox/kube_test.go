@@ -148,7 +148,8 @@ func tokenOf(pd corev1.Pod) string {
 func (h *kubeHarness) ready() []string {
 	var names []string
 	for _, pd := range h.pods() {
-		if _, ok := h.svc.Authenticate(tokenOf(pd)); ok {
+		if id, ok := h.svc.Authenticate(tokenOf(pd)); ok {
+			h.svc.Registered(id)
 			names = append(names, pd.Name)
 		}
 	}

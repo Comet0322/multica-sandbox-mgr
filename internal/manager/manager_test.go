@@ -107,7 +107,8 @@ func (f *fakeSandbox) Delete(_ context.Context, id sandbox.PodID, label sandbox.
 
 func (f *fakeSandbox) Adopt(context.Context, []sandbox.Held) error { return nil }
 
-func (f *fakeSandbox) Want(int) {}
+func (f *fakeSandbox) Want(int)                 {}
+func (f *fakeSandbox) Registered(sandbox.PodID) {}
 
 func (f *fakeSandbox) MarkTask(context.Context, sandbox.PodID, string) error { return nil }
 
@@ -409,6 +410,10 @@ func TestAResumedPodIsHandedItsTaskOnlyOnceItRuns(t *testing.T) {
 	}
 
 	svc.set("p1", sandbox.PodHeld) // the resumed pod runs
+	if got := pod.pollBatch(); len(got) > 0 || pod.heartbeat() != 404 {
+		t.Fatal("registration survived pause")
+	}
+	pod.startRaw()
 	h.dispatch()
 	if got := pod.pollBatch(); !slices.Equal(got, []string{"t2"}) {
 		t.Fatalf("want t2 on the pod once it runs, got %v", got)
@@ -453,14 +458,15 @@ func TestALostPodFailsItsStartedTasksAndReplacesTheOthers(t *testing.T) {
 			issueTask(h, "t1", "issue-1")
 			leaseFake(t, h, a, "t1")
 			issueTask(h, "t2", "issue-1")
-			h.dispatch() // t2 is placed on pb, not picked up yet
+			h.dispatch() // t2 queues on pa behind t1
 			other.startRaw()
-			h.dispatch() // pc is acquired
+			h.dispatch() // pb is acquired
 
 			svc.set("pa", sandbox.PodLost)
 			c.tell(h.pool.Notifier(), "pa")
 			svc.set("pb", sandbox.PodLost)
 			c.tell(h.pool.Notifier(), "pb")
+			h.dispatch() // acquire pc for the surviving placement
 
 			eventually(t, "t1 failed upstream", func() bool {
 				msg, ok := h.upstream.failureOf("t1")

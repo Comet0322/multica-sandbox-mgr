@@ -49,7 +49,10 @@ type WorkspaceInfo struct {
 // creation order: their state comes from the sandbox service, what they
 // serve from the core, the workspaces from the task source.
 func (m *Manager) Inventory() Inventory {
-	view := m.core.View()
+	return m.inventory(m.core.View())
+}
+
+func (m *Manager) inventory(view core.View) Inventory {
 	pods := m.pool.Pods()
 	health := m.pool.Health()
 	inv := Inventory{
