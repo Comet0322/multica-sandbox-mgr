@@ -1,6 +1,6 @@
 # Build from gateway/:
 #   docker build -t multica-sandbox-gateway:<tag> gateway
-ARG GO_IMAGE=golang:1.27.4-alpine
+ARG GO_IMAGE=golang:1.27.5-alpine
 
 FROM ${GO_IMAGE} AS builder
 WORKDIR /src/gateway

@@ -3,7 +3,7 @@
 #   docker build -f deploy/Dockerfile.manager --build-arg VERSION=vX.Y.Z \
 #     --build-arg COMMIT=$(git rev-parse --short HEAD) \
 #     -t multica-sandbox-manager:vX.Y.Z .
-ARG GO_IMAGE=golang:1.27.4-alpine
+ARG GO_IMAGE=golang:1.27.5-alpine
 
 FROM ${GO_IMAGE} AS builder
 WORKDIR /src/sandbox-manager
