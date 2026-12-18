@@ -22,7 +22,7 @@ func TestReconcileSkills(t *testing.T) {
 	digest := "sha256:" + strings.Repeat("a", 64)
 	install := func(gen int) {
 		t.Helper()
-		raw := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"providers":{"claude":{"supported":true,"skills":[]}}}`, digest, digest)
+		raw := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"providers":{"claude":{"supported":true,"skills":[],"mcp_supported":true,"mcp_servers":[{"name":"shared","transport":"http","source":"User config","enabled":false}]}}}`, digest, digest)
 		pin := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"inventory_digest":"sha256:%x","generation":%d}`, digest, digest, sha256.Sum256([]byte(raw)), gen)
 		for name, v := range map[string]string{"release.json": pin, "inventory.json": raw} {
 			if err := os.WriteFile(filepath.Join(dir, name), []byte(v), 0600); err != nil {
@@ -45,11 +45,13 @@ func TestReconcileSkills(t *testing.T) {
 		}
 		var body struct {
 			Generation int
+			MCP        bool                    `json:"mcp_supported"`
+			Servers    []struct{ Name string } `json:"mcp_servers"`
 			Skills     []any
 			Supported  bool
 			Image      string `json:"image_digest"`
 		}
-		if r.Method != "PUT" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Skills == nil || !body.Supported || body.Image != digest {
+		if r.Method != "PUT" || json.NewDecoder(r.Body).Decode(&body) != nil || body.Skills == nil || !body.Supported || body.Image != digest || !body.MCP || len(body.Servers) != 1 || body.Servers[0].Name != "shared" {
 			t.Error("bad snapshot")
 		}
 		switch r.URL.Path {

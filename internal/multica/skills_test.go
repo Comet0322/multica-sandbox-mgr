@@ -49,6 +49,27 @@ func TestSkillRelease(t *testing.T) {
 			}
 		})
 	}
+	const server = `{"name":"shared","transport":"stdio","source":"Claude Plugin · tools","enabled":false}`
+	combined := strings.Replace(good, `"skills":[{`, `"mcp_supported":true,"mcp_servers":[`+server+`],"skills":[{`, 1)
+	combined = strings.Replace(combined, `"skills":[]`, `"skills":[],"mcp_supported":false,"mcp_servers":[]`, 1)
+	write(combined, 3)
+	_, out, err := ReadSkillRelease(dir, providers, pin)
+	if err != nil || !strings.Contains(string(out["claude"]), server) || !strings.Contains(string(out["codex"]), `"mcp_servers":[],"mcp_supported":false`) {
+		t.Fatal("missing combined snapshot", err)
+	}
+	for _, tc := range []struct{ old, new string }{
+		{`"mcp_supported":true,`, ""}, {`"mcp_servers":[` + server + `],`, ""},
+		{`"mcp_supported":true`, `"mcp_supported":null`}, {`"mcp_servers":[]`, `"mcp_servers":null`},
+		{`,"mcp_supported":false,"mcp_servers":[]`, ""}, {`"mcp_supported":true`, `"mcp_supported":false`},
+		{server, server + "," + server}, {"shared", strings.Repeat("x", 129)}, {"shared", "https://secret"},
+		{"stdio", "command"}, {"Claude Plugin · tools", "Bearer secret"}, {`"enabled":false`, `"enabled":null`},
+		{`"enabled":false`, `"enabled":false,"enabled":true`}, {`"enabled":false`, `"enabled":false,"url":"secret"`},
+	} {
+		write(strings.Replace(combined, tc.old, tc.new, 1), 4)
+		if _, out, err := ReadSkillRelease(dir, providers, pin); err == nil || out != nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("invalid MCP replacement of %s accepted or leaked", tc.old)
+		}
+	}
 	for _, gen := range []int64{0, 1, 2} {
 		write(strings.Replace(good, "first", "changed", 1), gen)
 		if _, _, err := ReadSkillRelease(dir, providers, pin); err == nil {

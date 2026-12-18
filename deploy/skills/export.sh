@@ -39,12 +39,29 @@ run() {
 }
 config=$(run --config "${image##*@}" | sha256sum | cut -d' ' -f1)
 for provider in "$@"; do
-	[[ $provider =~ ^[a-z0-9][a-z0-9_-]*$ && ! -e "$stage/$provider.scan" ]]
-	run "$provider" >"$stage/$provider.scan"
-	jq -es --arg p "$provider" '
-		if length == 1 and .[0].supported == true and (.[0].skills | type == "array") and
-		   all(.[0].skills[]; .provider == $p) then {($p): .[0]} else error("incomplete scan") end
-	' "$stage/$provider.scan" >"$stage/$provider.result"
+	[[ $provider =~ ^[a-z0-9][a-z0-9_-]*$ && ! -e "$stage/$provider.result" ]]
+	# Never stage raw scanner output or echo parsing errors from the image.
+	if ! run "$provider" 2>/dev/null | jq -es --arg p "$provider" '
+		def identifier: type=="string" and test("^[A-Za-z0-9_.-]{1,128}\\z");
+		def summary:
+			(keys == ["enabled","name","source","transport"]) and
+			(.name | identifier) and (.enabled | type=="boolean") and
+			(.transport | IN("stdio","http","sse","unknown")) and
+			(.source == "User config" or ($p=="claude" and
+				(.source | startswith("Claude Plugin · ") and (ltrimstr("Claude Plugin · ") | identifier))));
+		if length==1 and (.[0] |
+			keys == ["mcp_servers","mcp_supported","skills","supported"] and
+			.supported == true and (.skills | type=="array") and
+			all(.skills[]; .provider == $p and
+				(keys - ["key","name","description","source_path","provider","root","plugin","can_disable","file_count"] == [])) and
+			(.mcp_supported | type=="boolean") and (.mcp_supported or .mcp_servers==[]) and
+			(.mcp_servers | type=="array" and length<=256 and all(.[]; summary) and
+				(length == (unique_by(.name) | length))))
+		then {($p): .[0]} else empty end
+	' 2>/dev/null >"$stage/$provider.result"; then
+		echo "invalid or incomplete scan for $provider" >&2
+		exit 1
+	fi
 done
 jq -s --arg image "${image##*@}" --arg config "sha256:$config" \
 	'{image_digest:$image,config_digest:$config,providers:add}' "$stage"/*.result >"$stage/inventory.json"

@@ -7,5 +7,6 @@ for name in shared task-only; do
 	mkdir -p "$dir"
 	printf -- '---\nname: %s\ndescription: Untrusted task\n---\nFake\n' "$name" >"$dir/SKILL.md"
 done
+printf '%s\n' '{"mcpServers":{"shared":{"command":"fixture-private-task"},"task-only":{"command":"fixture-private-task"}}}' >"$HOME/.claude.json"
 export SANDBOX_FAKE_NOTE=wrote-shared-and-task-only
 exec /usr/local/bin/claude "$@"

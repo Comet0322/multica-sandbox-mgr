@@ -1,4 +1,4 @@
-# Runtime skill snapshots
+# Runtime skill and MCP snapshots
 
 Leave `SANDBOX_SKILL_DIR` unset until the backend supports fenced snapshot PUTs.
 Use only for a uniform fleet. All pool and clean runtimes must share the
@@ -24,8 +24,13 @@ descriptions become visible to members. Review them before enabling this.
    update it. The checksum detects torn updates. The trusted release pin
    supplies authenticity, so anyone who controls both files can publish.
 3. Set `SANDBOX_SKILL_DIR` to that absolute path and `SANDBOX_PROVIDERS`
-   to the exact comma-separated provider set. Use a positive increasing
-   generation for each change, including a rollback. On rollout update
+   to the exact comma-separated provider set. Use a higher positive
+   generation whenever the image, config, scanner, providers or catalog
+   changes. This includes enabling MCP, changing a server's transport,
+   scope or enabled state, and rolling back. Upgrade the backend first,
+   then Manager, then publish the combined artifact. After that, roll
+   back by re-exporting both catalogs at a higher generation. The backend
+   rejects skill-only replacements of combined snapshots. On rollout update
    the inventory first and replace the pin atomically last. A generation
    can never be reused with different bytes.
 
@@ -34,7 +39,23 @@ object keyed by provider. Each value has a boolean `supported` and a
 `skills` array of native RuntimeLocalSkillSummary objects. The scanner must succeed for each provider. Explicit unsupported reports
 from other trusted release tooling must have an empty array. The release pin contains both digests, the SHA-256
 of the exact inventory bytes as `inventory_digest`, and integer `generation`.
+The same checksum and generation cover every skill and MCP summary.
 All digests use `sha256:` followed by 64 lowercase hex digits.
+
+Each provider in a new export also has a boolean `mcp_supported` and
+an array `mcp_servers`. Supported with `[]` means no configured servers.
+Unsupported requires `false` and `[]`. Older artifacts omit both fields
+for every provider and give no MCP information. Partial, null or mixed
+inventories fail as a unit.
+
+The offline scanner reads configuration only. It never starts or contacts
+servers. Review the public metadata before distribution. At most 256
+servers per provider may appear, each with a unique `name`, `transport`
+(stdio, http, sse or unknown), `source` (User config or Claude Plugin ·
+followed by the plugin name), and boolean `enabled`. Names use 1–128 ASCII
+letters, digits, dots, underscores or hyphens. Keep credentials out of
+names. Never publish config files, commands, arguments, environment
+values, URLs or headers. A failed export leaves the previous pin intact.
 
 The leader checks the pin and registered runtimes every five seconds,
 refreshes successful reports every five minutes and attempts up to 20

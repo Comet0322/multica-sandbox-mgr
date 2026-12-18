@@ -277,7 +277,7 @@ and deletes its workspaces and the database it created (kept with
 `KEEP=1`). The bot account and its
 token stay in Multica. The manager log stays in `E2E_STATE`.
 
-## Runtime skill snapshots
+## Runtime skill and MCP snapshots
 
 Use the sandbox service variables above and a snapshot-capable local kind
 backend (port 18080, or forward an isolated kind backend to 18081 and set
@@ -294,9 +294,15 @@ for version in 1 2; do
     docker build --build-arg VERSION="$version" -t "$tag" "$work"
     docker push "$tag"
     ref=$(docker inspect "$tag" -f '{{index .RepoDigests 0}}')
-    deploy/skills/export.sh "$ref" "$version" "$work/release$version" claude opencode
+    deploy/skills/export.sh "$ref" "$((version+1))" "$work/release$version" claude opencode
 done
 ```
+
+Generation 1 is reserved for a legacy skill-only PUT. The two combined
+releases replace a disabled stdio server, change shared from HTTP to SSE
+and leave OpenCode supported with no servers. Each task writes its own
+shared and task-only entries. The scenario checks the four lists and
+searches the artifacts and logs for private fixture markers.
 
 Use release one as the service's disposable Multica runtime image,
 including warm capacity. Run the following from the repository root.

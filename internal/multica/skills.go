@@ -48,9 +48,55 @@ func (s skillSummary) valid(provider string) bool {
 		s.Key != "" && strings.TrimSpace(s.Key) == s.Key && path.Clean(s.Key) == s.Key && !path.IsAbs(s.Key) && !strings.HasPrefix(s.Key, "..") && s.Key != "."
 }
 
+type mcpSummary struct {
+	Name      string `json:"name"`
+	Transport string `json:"transport"`
+	Source    string `json:"source"`
+	Enabled   *bool  `json:"enabled"`
+}
+
+var mcpName = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,128}$`)
+
+func (p providerSkills) validMCP(provider string) bool {
+	if p.MCPServers == nil && p.MCPSupported == nil {
+		return true
+	}
+	var servers []mcpSummary
+	var supported *bool
+	if json.Unmarshal(p.MCPSupported, &supported) != nil || supported == nil {
+		return false
+	}
+	if problems, err := strict.UnmarshalStrict(p.MCPServers, &servers); err != nil || len(problems) != 0 || servers == nil || len(servers) > 256 || !*supported && len(servers) > 0 {
+		return false
+	}
+	seen := make(map[string]bool, len(servers))
+	for _, server := range servers {
+		if !mcpName.MatchString(server.Name) || seen[server.Name] || server.Enabled == nil {
+			return false
+		}
+		seen[server.Name] = true
+		switch server.Transport {
+		case "stdio", "http", "sse", "unknown":
+		default:
+			return false
+		}
+		if server.Source != "User config" {
+			name, ok := strings.CutPrefix(server.Source, "Claude Plugin · ")
+			if provider != "claude" || !ok || !mcpName.MatchString(name) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 type providerSkills struct {
-	Supported *bool          `json:"supported"`
-	Skills    []skillSummary `json:"skills"`
+	// RawMessage distinguishes omitted legacy fields from explicit nulls.
+	// Only forward the pair after strict decoding into the summary allowlist.
+	MCPServers   json.RawMessage `json:"mcp_servers,omitempty"`
+	MCPSupported json.RawMessage `json:"mcp_supported,omitempty"`
+	Supported    *bool           `json:"supported"`
+	Skills       []skillSummary  `json:"skills"`
 }
 
 var shaDigest = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
@@ -106,10 +152,14 @@ func ReadSkillRelease(dir string, providers []string, previous SkillRelease) (Sk
 		return pin, nil, errors.New("invalid skill inventory or wrong release")
 	}
 	reports := make(map[string]json.RawMessage, len(providers))
+	combined := inventory.Providers[providers[0]].MCPServers != nil
 	for _, provider := range providers {
 		p := inventory.Providers[provider]
 		if p.Supported == nil || p.Skills == nil || !*p.Supported && len(p.Skills) != 0 || reports[provider] != nil {
 			return pin, nil, errors.New("incomplete skill inventory")
+		}
+		if (p.MCPServers != nil) != combined || !p.validMCP(provider) {
+			return pin, nil, errors.New("invalid or incomplete MCP inventory")
 		}
 		seen := map[string]bool{}
 		for _, skill := range p.Skills {

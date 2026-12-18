@@ -9,6 +9,17 @@ two=${2:?second release directory}
 case $API in http://127.0.0.1:18080|http://127.0.0.1:18081) ;; *) exit 2 ;; esac
 jq -e '.providers.claude.skills | any(.key=="removed") and any(.key=="shared" and .description=="Release 1") and all(.key!="added" and .key!="task-only")' "$one/inventory.json" >/dev/null
 jq -e '.providers.claude.skills | any(.key=="added") and any(.key=="shared" and .description=="Release 2") and all(.key!="removed" and .key!="task-only")' "$two/inventory.json" >/dev/null
+check_scan() {
+	jq -e --arg extra "$2" --arg transport "$3" '
+		(.providers.opencode | .mcp_supported and .mcp_servers==[]) and
+		(.providers.claude | .mcp_supported and
+			(.mcp_servers | sort_by(.name)) == ([
+				{name:"shared",transport:$transport,source:"User config",enabled:true},
+				{name:$extra,transport:"stdio",source:"User config",enabled:false}
+			] | sort_by(.name)))' "$1/inventory.json" >/dev/null
+}
+check_scan "$one" removed http
+check_scan "$two" added sse
 preflight
 cleanup() {
 	teardown
@@ -51,6 +62,16 @@ full() {
 full
 pass "both work slots occupied by $ta and $tb after writing shared and task-only"
 
+# A legacy publication has no MCP knowledge. Release one must supersede it.
+put_snapshot() {
+	curl -sS -o /dev/null -w '%{http_code}' -X PUT "$API/api/daemon/runtimes/$1/local-skills/snapshot" \
+		-H "Authorization: Bearer $(cat "$state/pool-token")" -H 'Content-Type: application/json' -d "$2"
+}
+legacy=$(jq -c '.providers.opencode + {image_digest,generation:1} | del(.mcp_supported,.mcp_servers)' "$one/inventory.json")
+[[ $(put_snapshot "$opool" "$legacy") == 2?? ]] || fail "legacy PUT rejected"
+call POST "/api/runtimes/$opool/local-skills" '{}' | jq -e '.generation==1 and (.mcp_supported != true) and ((.mcp_servers // [])==[])' >/dev/null
+pass "legacy skill-only snapshot did not claim MCP support"
+
 matches() {
 	local id provider
 	for id in "$pool" "$clean" "$opool" "$oclean"; do
@@ -58,15 +79,18 @@ matches() {
 		if [ "$id" = "$opool" ] || [ "$id" = "$oclean" ]; then provider=opencode; fi
 		call POST "/api/runtimes/$id/local-skills" '{}' | jq -e --arg provider "$provider" \
 			--slurpfile pin "$1/release.json" --slurpfile scan "$1/inventory.json" '
+			(tostring | contains("fixture-private") | not) and
 			.status=="completed" and .verified_at!=null and .generation==$pin[0].generation and
 			.image_digest==$pin[0].image_digest and .supported and
+			.mcp_supported == $scan[0].providers[$provider].mcp_supported and
+			((.mcp_servers | sort_by(.name)) == ($scan[0].providers[$provider].mcp_servers | sort_by(.name))) and
 			((.skills | sort_by(.key)) == ($scan[0].providers[$provider].skills | sort_by(.key)))' >/dev/null || return 1
 	done
 }
 cp "$one/inventory.json" "$dir/"
 wait_for "first snapshot on both runtimes" 70 matches "$one"
 full
-pass "Claude and OpenCode pool and clean match release one while full"
+pass "Claude MCP and skills and supported empty OpenCode match release one on pool and clean while full"
 
 # Simulate an interrupted rollout. Require two failures before restoring it.
 bad_reads() { grep -c 'cannot load runtime skills' "$state/manager.log" || true; }
@@ -90,12 +114,11 @@ pass "8 failed PUTs across four runtimes preserved release one"
 rm "$state/fail-put"
 wait_for "second snapshot on both runtimes" 40 matches "$two"
 full
-pass "all four runtimes match release two under load, no task skill or modified description"
+pass "all four runtimes match release two under load, including changed transport and added and removed servers, without task overrides"
 
 # Replay the old report with the owning PAT as a delayed replica would.
 old=$(jq -c --slurpfile pin "$one/release.json" '.providers.claude + ($pin[0] | {image_digest,generation})' "$one/inventory.json")
-code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$API/api/daemon/runtimes/$pool/local-skills/snapshot" \
-	-H "Authorization: Bearer $(cat "$state/pool-token")" -H 'Content-Type: application/json' -d "$old")
+code=$(put_snapshot "$pool" "$old")
 [ "$code" = 409 ] || fail "stale PUT returned $code"
 matches "$two" || fail "stale replay replaced the second release"
 full
@@ -117,4 +140,7 @@ pass "agent disabled and re-enabled shared independently of the inventory"
 wait_tasks "$a" 1 completed 200 >/dev/null
 wait_tasks "$b" 1 completed 200 >/dev/null
 matches "$two" || fail "task completion changed inventory"
-pass "both tasks completed and inventory remained clean"
+if grep -Fq fixture-private "$one"/*.json "$two"/*.json "$state"/{manager.log,audit.jsonl,proxy.log}; then
+	fail "private MCP fixture data escaped"
+fi
+pass "both tasks completed, MCP and skills stayed clean and no private fixture data appeared in artifacts, lists or logs"
