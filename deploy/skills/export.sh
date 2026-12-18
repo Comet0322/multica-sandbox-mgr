@@ -6,6 +6,11 @@ generation=${2:?}
 out=${3:?}
 shift 3
 [[ $image =~ @sha256:[0-9a-f]{64}$ && $generation =~ ^[1-9][0-9]*$ && $# -gt 0 ]]
+env_args=()
+if [[ -n ${SKILL_OPENCODE_CONFIG:-} ]]; then
+	[[ $SKILL_OPENCODE_CONFIG =~ ^/etc/multica-sandbox/home-template/[.]config/opencode/[a-zA-Z0-9_-]+[.]json$ ]]
+	env_args+=(--env "OPENCODE_CONFIG=$SKILL_OPENCODE_CONFIG")
+fi
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.scan.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -14,7 +19,7 @@ trap 'rm -rf "$stage"' EXIT
 run() {
 	docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
 		--tmpfs /home/pod:uid=1001,gid=2000,mode=0700 --user 1001:2000 \
-		--entrypoint /bin/sh "$image" -eu -c '
+		"${env_args[@]}" --entrypoint /bin/sh "$image" -eu -c '
 		export HOME="$POD_DAEMON_HOME" TMPDIR="$POD_DAEMON_HOME/tmp"
 		mkdir -p "$TMPDIR"
 		cp -R "$POD_DAEMON_HOME_TEMPLATE"/. "$HOME"/
@@ -24,6 +29,7 @@ run() {
 			cp -R "$skills" "$HOME/.claude/skills"
 		fi
 		cd "$HOME"
+		[ -z "${OPENCODE_CONFIG:-}" ] || [ -r "$OPENCODE_CONFIG" ]
 		if [ "$1" = --config ]; then
 			printf "%s\\n" "$2" "$HOME" "$POD_DAEMON_HOME_TEMPLATE" "$skills" "${OPENCODE_CONFIG:-}"
 			exit
@@ -33,7 +39,7 @@ run() {
 }
 config=$(run --config "${image##*@}" | sha256sum | cut -d' ' -f1)
 for provider in "$@"; do
-	[[ $provider =~ ^[a-z0-9_-]+$ && ! -e "$stage/$provider.scan" ]]
+	[[ $provider =~ ^[a-z0-9][a-z0-9_-]*$ && ! -e "$stage/$provider.scan" ]]
 	run "$provider" >"$stage/$provider.scan"
 	jq -es --arg p "$provider" '
 		if length == 1 and .[0].supported == true and (.[0].skills | type == "array") and

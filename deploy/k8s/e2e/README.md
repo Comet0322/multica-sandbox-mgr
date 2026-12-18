@@ -276,3 +276,33 @@ the namespace and waits until they are gone, archives the agents it created
 and deletes its workspaces and the database it created (kept with
 `KEEP=1`). The bot account and its
 token stay in Multica. The manager log stays in `E2E_STATE`.
+
+## Runtime skill snapshots
+
+Use the sandbox service variables above and a snapshot-capable local kind
+backend (port 18080, or forward an isolated kind backend to 18081 and set
+`E2E_API=http://127.0.0.1:18081`). Leave loopback port 18093 free for the
+test's fault proxy. Build two disposable releases using the same Multica
+revision as the backend and a local test registry.
+
+```sh
+work=$(mktemp -d)
+cp deploy/k8s/e2e/skill-image/* "$work/"
+CGO_ENABLED=0 go -C "$MULTICA_SRC/server" build -o "$work/multica" ./cmd/multica
+for version in 1 2; do
+    tag="$TEST_REGISTRY/skills:$version"
+    docker build --build-arg VERSION="$version" -t "$tag" "$work"
+    docker push "$tag"
+    ref=$(docker inspect "$tag" -f '{{index .RepoDigests 0}}')
+    deploy/skills/export.sh "$ref" "$version" "$work/release$version" claude opencode
+done
+```
+
+Use release one as the service's disposable Multica runtime image,
+including warm capacity. Run the following from the repository root.
+The test delivers both exports to Manager during the same two tasks.
+Existing tasks keep their original image throughout a release transition.
+
+```sh
+.claude/skills/verify-sandbox-manager/scripts/e2e.sh skill-snapshots "$work/release1" "$work/release2"
+```

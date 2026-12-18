@@ -12,8 +12,10 @@ descriptions become visible to members. Review them before enabling this.
    starts a fresh networkless container, supplies the image's HOME template
    on tmpfs, and runs only the scanner after initialization. It assumes
    the image defaults, including OPENCODE_CONFIG. The config digest binds
-   the manifest (including immutable templates) and discovery paths. For overrides, reproduce
-   the effective immutable configuration in the exporter first. Never mount
+   the manifest (including immutable templates) and discovery paths. For an OpenCode override, set
+   `SKILL_OPENCODE_CONFIG` to the same in-image JSON path used at runtime
+   (under `/etc/multica-sandbox/home-template/.config/opencode/`).
+   Reproduce other discovery settings in the image before exporting. Never mount
    task storage or use a pod, service lease or daemon registration as input.
 2. Check the successful export against the intended release. Distribute
    `release.json` and `inventory.json` together in a trusted read-only

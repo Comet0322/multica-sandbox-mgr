@@ -11,9 +11,9 @@ jq -e '.providers.claude.skills | any(.key=="removed") and any(.key=="shared" an
 jq -e '.providers.claude.skills | any(.key=="added") and any(.key=="shared" and .description=="Release 2") and all(.key!="removed" and .key!="task-only")' "$two/inventory.json" >/dev/null
 preflight
 cleanup() {
- teardown
- [ -z "${proxy:-}" ] || kill "$proxy" 2>/dev/null || true
- rm -f "$state/fault-proxy"
+	teardown
+	[ -z "${proxy:-}" ] || kill "$proxy" 2>/dev/null || true
+	rm -f "$state/fault-proxy"
 }
 trap cleanup EXIT
 trap 'exit 130' INT TERM
@@ -107,6 +107,13 @@ picker() {
 wait_for "heartbeat and model picker" 40 picker
 full
 pass "a fresh model request completed via heartbeat while both slots were occupied"
+for enabled in false true; do
+	body=$(jq -nc --arg id "$pool" --argjson e "$enabled" '{runtime_id:$id,root:"provider",key:"shared",name:"shared",enabled:$e}')
+	call PUT "/api/agents/$agent/runtime-skills/enabled" "$body" >/dev/null
+	call GET "/api/agents/$agent" | jq -e --argjson e "$enabled" '((.disabled_runtime_skills // []) | any(.key=="shared")) != $e' >/dev/null
+	matches "$two" || fail "agent override changed the runtime inventory"
+done
+pass "agent disabled and re-enabled shared independently of the inventory"
 wait_tasks "$a" 1 completed 200 >/dev/null
 wait_tasks "$b" 1 completed 200 >/dev/null
 matches "$two" || fail "task completion changed inventory"
