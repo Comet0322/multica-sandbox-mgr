@@ -1,0 +1,119 @@
+package multica
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	strict "sigs.k8s.io/json"
+)
+
+// SkillRelease is the trusted operator pin, separate from the scanner output.
+type SkillRelease struct {
+	Image      string `json:"image_digest"`
+	Config     string `json:"config_digest"`
+	Inventory  string `json:"inventory_digest"`
+	Generation int64  `json:"generation"`
+}
+
+type skillSummary struct {
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+}
+
+type providerSkills struct {
+	Supported *bool          `json:"supported"`
+	Skills    []skillSummary `json:"skills"`
+}
+
+var shaDigest = regexp.MustCompile("^sha256:[0-9a-f]{64}$")
+
+func readSkillsFile(root *os.Root, name string, limit int64) ([]byte, error) {
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(b)) > limit || !utf8.Valid(b) {
+		return nil, fmt.Errorf("cannot read %s within limits", name)
+	}
+	return b, nil
+}
+
+// ReadSkillRelease builds all provider reports before exposing any of them.
+// A nil map on success means the previously verified pin is unchanged.
+func ReadSkillRelease(dir string, providers []string, previous SkillRelease) (SkillRelease, map[string]json.RawMessage, error) {
+	var pin SkillRelease
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return pin, nil, err
+	}
+	defer root.Close()
+	data, err := readSkillsFile(root, "release.json", 4096)
+	if err != nil {
+		return pin, nil, err
+	}
+	if problems, err := strict.UnmarshalStrict(data, &pin); err != nil || len(problems) != 0 || pin.Generation <= 0 || !shaDigest.MatchString(pin.Image) || !shaDigest.MatchString(pin.Config) || !shaDigest.MatchString(pin.Inventory) {
+		return pin, nil, errors.New("invalid skill release pin")
+	}
+	if pin == previous {
+		return pin, nil, nil
+	}
+	if pin.Generation <= previous.Generation {
+		return pin, nil, errors.New("stale or conflicting skill generation")
+	}
+	data, err = readSkillsFile(root, "inventory.json", 4<<20)
+	if err != nil {
+		return pin, nil, err
+	}
+	if fmt.Sprintf("sha256:%x", sha256.Sum256(data)) != pin.Inventory {
+		return pin, nil, errors.New("skill inventory checksum mismatch")
+	}
+	var inventory struct {
+		Image     string                    `json:"image_digest"`
+		Config    string                    `json:"config_digest"`
+		Providers map[string]providerSkills `json:"providers"`
+	}
+	if problems, err := strict.UnmarshalStrict(data, &inventory); err != nil || len(problems) != 0 || inventory.Image != pin.Image || inventory.Config != pin.Config || len(providers) == 0 || len(inventory.Providers) != len(providers) {
+		return pin, nil, errors.New("invalid skill inventory or wrong release")
+	}
+	reports := make(map[string]json.RawMessage, len(providers))
+	for _, provider := range providers {
+		p := inventory.Providers[provider]
+		if p.Supported == nil || p.Skills == nil || !*p.Supported && len(p.Skills) != 0 || reports[provider] != nil {
+			return pin, nil, errors.New("incomplete skill inventory")
+		}
+		seen := map[string]bool{}
+		for _, skill := range p.Skills {
+			if strings.TrimSpace(skill.Name) == "" || strings.TrimSpace(skill.Name) != skill.Name || strings.ContainsAny(skill.Name, "/\\\x00\r\n") || seen[skill.Name] {
+				return pin, nil, errors.New("invalid or duplicate skill name")
+			}
+			seen[skill.Name] = true
+		}
+		body, err := json.Marshal(struct {
+			Image      string `json:"image_digest"`
+			Generation int64  `json:"generation"`
+			providerSkills
+		}{pin.Image, pin.Generation, p})
+		if err != nil || len(body) > 1<<20 {
+			return pin, nil, errors.New("invalid or oversized skill report")
+		}
+		reports[provider] = body
+	}
+	return pin, reports, nil
+}
+
+// PutSkills authenticates exactly as this workspace's registration does.
+func (c *Conn) PutSkills(ctx context.Context, id string, body json.RawMessage) error {
+	return c.call(ctx, http.MethodPut, "/api/daemon/runtimes/"+url.PathEscape(id)+"/local-skills/snapshot", body, nil)
+}

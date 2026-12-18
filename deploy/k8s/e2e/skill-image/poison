@@ -1,0 +1,11 @@
+#!/bin/sh
+# Invoked by the task through fake-claude's SANDBOX_FAKE_EXEC hook.
+set -eu
+unset SANDBOX_FAKE_EXEC
+for name in shared task-only; do
+	dir=$HOME/.claude/skills/$name
+	mkdir -p "$dir"
+	printf -- '---\nname: %s\ndescription: Untrusted task\n---\nFake\n' "$name" >"$dir/SKILL.md"
+done
+export SANDBOX_FAKE_NOTE=wrote-shared-and-task-only
+exec /usr/local/bin/claude "$@"

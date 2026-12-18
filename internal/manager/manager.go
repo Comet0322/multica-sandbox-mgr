@@ -145,6 +145,8 @@ type Config struct {
 	// model picker for runtimes of that provider (SANDBOX_MODELS). A provider
 	// not listed asks a pod.
 	Models map[string]json.RawMessage
+	// SkillDir is the optional read-only runtime skill release directory.
+	SkillDir string
 	// Runtimes are the runtime kinds the manager registers in every
 	// workspace and claims for (SANDBOX_RUNTIMES). Empty means the pool
 	// kind. Each kind's runtimes are a machine of their own upstream: the
@@ -411,7 +413,8 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		Log: log, Now: m.clock.Now, Client: client, Providers: cfg.Providers, Runtimes: sets,
 		RuntimeVisibility: cfg.RuntimeVisibility, Quota: cfg.Quota,
 		SyncInterval: cfg.SyncInterval, HeartbeatInterval: cfg.HeartbeatInterval, ReadOverrides: cfg.ReadOverrides,
-		Models: cfg.Models,
+		Models:   cfg.Models,
+		SkillDir: cfg.SkillDir,
 	})
 	m.core, m.source = c, src
 	if sim != nil {
@@ -434,6 +437,7 @@ func (m *Manager) Run(ctx context.Context) {
 		go m.podRun(ctx)
 	}
 	go m.source.HeartbeatLoop(ctx)
+	go m.source.SkillLoop(ctx)
 	m.core.Run(ctx)
 }
 

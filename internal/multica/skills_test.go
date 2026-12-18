@@ -1,0 +1,64 @@
+package multica
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestSkillRelease(t *testing.T) {
+	dir := t.TempDir()
+	image := "sha256:" + strings.Repeat("1", 64)
+	config := "sha256:" + strings.Repeat("2", 64)
+	providers := []string{"claude", "codex"}
+	good := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"providers":{"claude":{"supported":true,"skills":[{"name":"abc","description":"first"}]},"codex":{"supported":false,"skills":[]}}}`, image, config)
+	write := func(raw string, gen int64) SkillRelease {
+		t.Helper()
+		pin := SkillRelease{image, config, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw))), gen}
+		data, _ := json.Marshal(pin)
+		for name, b := range map[string][]byte{"release.json": data, "inventory.json": []byte(raw)} {
+			if err := os.WriteFile(filepath.Join(dir, name), b, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return pin
+	}
+	want := write(good, 2)
+	pin, reports, err := ReadSkillRelease(dir, providers, SkillRelease{})
+	if err != nil || pin != want || string(reports["codex"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":false,"skills":[]}`, image) || string(reports["claude"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":true,"skills":[{"name":"abc","description":"first"}]}`, image) {
+		t.Fatalf("release %+v reports %s: %v", pin, reports, err)
+	}
+	if _, again, err := ReadSkillRelease(dir, providers, pin); err != nil || again != nil {
+		t.Fatalf("unchanged: %s %v", again, err)
+	}
+	for _, tc := range []struct{ name, old, new string }{
+		{"wrong image", image, config}, {"wrong config", config, image}, {"missing provider", "codex", "other"},
+		{"missing supported", `"supported":false,`, ""}, {"null skills", "[]", "null"}, {"missing skills", `,"skills":[]`, ""},
+		{"unsupported with skills", "true", "false"}, {"unknown field", `"description"`, `"body"`}, {"duplicate key", `"name":`, `"name":"b","name":`},
+		{"duplicate name", `"first"}`, `"first"},{"name":"abc"}`}, {"blank name", "abc", " "}, {"partial", "}}}", "}}"}, {"trailing", "}}}", "}}}{}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write(strings.Replace(good, tc.old, tc.new, 1), 3)
+			if _, out, err := ReadSkillRelease(dir, providers, pin); err == nil || out != nil {
+				t.Fatalf("accepted %s", out)
+			}
+		})
+	}
+	for _, gen := range []int64{0, 1, 2} {
+		write(strings.Replace(good, "first", "changed", 1), gen)
+		if _, _, err := ReadSkillRelease(dir, providers, pin); err == nil {
+			t.Errorf("accepted stale/conflicting %d", gen)
+		}
+	}
+	write(good, 3)
+	if err := os.WriteFile(filepath.Join(dir, "inventory.json"), []byte(good+" "), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := ReadSkillRelease(dir, providers, pin); err == nil {
+		t.Error("accepted checksum mismatch")
+	}
+}
