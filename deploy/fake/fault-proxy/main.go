@@ -17,6 +17,27 @@ import (
 )
 
 func main() {
+	if len(os.Args) == 4 && os.Args[1] == "skills" {
+		// The isolated kind backend is forwarded to loopback. Only snapshot
+		// writes fail, so the UI can still read the last successful generation.
+		if os.Args[3] != "http://127.0.0.1:18081" && os.Args[3] != "http://127.0.0.1:18080" {
+			log.Fatal("expected kind backend")
+		}
+		u, _ := url.Parse(os.Args[3])
+		proxy := httputil.NewSingleHostReverseProxy(u)
+		server := http.Server{Addr: "127.0.0.1:18093", ReadHeaderTimeout: 5 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/local-skills/snapshot") {
+				if _, err := os.Stat(os.Args[2]); err == nil {
+					log.Print("snapshot unavailable")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+			}
+			proxy.ServeHTTP(w, r)
+		})}
+		log.Fatal(server.ListenAndServe())
+	}
+
 	go serve("127.0.0.1:18092", "http://127.0.0.1:18090", false)
 	serve(os.Args[2]+":8796", "http://127.0.0.1:18796", true)
 }
