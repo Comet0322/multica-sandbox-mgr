@@ -6,13 +6,13 @@ same image, HOME initialization and agent configuration. The labels and
 descriptions become visible to members. Review them before enabling this.
 
 1. In trusted release CI, resolve the exact deployed OCI manifest digest,
-   pin the effective config digest and build the platform's Linux offline
-   scanner. Use the same platform and architecture as the sandbox. Use
-   `export.sh IMAGE@sha256:… CONFIG_DIGEST GENERATION OUTDIR SCANNER [ARG...]`
-   with the scanner's JSON export arguments for every provider. The script
+   build the platform CLI into the pod image and use its offline scanner. Use the same platform and architecture as the sandbox. Use
+   `export.sh IMAGE@sha256:… GENERATION OUTDIR claude opencode`
+   listing every served provider. The script
    starts a fresh networkless container, supplies the image's HOME template
    on tmpfs, and runs only the scanner after initialization. It assumes
-   the image defaults, including OPENCODE_CONFIG. For overrides, reproduce
+   the image defaults, including OPENCODE_CONFIG. The config digest binds
+   the manifest (including immutable templates) and discovery paths. For overrides, reproduce
    the effective immutable configuration in the exporter first. Never mount
    task storage or use a pod, service lease or daemon registration as input.
 2. Check the successful export against the intended release. Distribute
@@ -29,8 +29,8 @@ descriptions become visible to members. Review them before enabling this.
 
 The scanner inventory has `image_digest`, `config_digest` and a `providers`
 object keyed by provider. Each value has a boolean `supported` and a
-`skills` array of name and description summaries. An unsupported provider
-must have an empty array. The release pin contains both digests, the SHA-256
+`skills` array of native RuntimeLocalSkillSummary objects. The scanner must succeed for each provider. Explicit unsupported reports
+from other trusted release tooling must have an empty array. The release pin contains both digests, the SHA-256
 of the exact inventory bytes as `inventory_digest`, and integer `generation`.
 All digests use `sha256:` followed by 64 lowercase hex digits.
 

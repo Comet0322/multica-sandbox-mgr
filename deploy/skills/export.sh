@@ -1,37 +1,49 @@
 #!/usr/bin/env bash
-# export.sh IMAGE@sha256:... CONFIG_DIGEST GENERATION OUTDIR SCANNER [ARG...]
-# SCANNER is a release-built Linux executable. Its arguments select providers
-# and output format. Only stdout is included in the inventory checksum.
+# export.sh IMAGE@sha256:... GENERATION OUTDIR PROVIDER...
 set -euo pipefail
 image=${1:?}
-config=${2:?}
-generation=${3:?}
-out=${4:?}
-scanner=$(realpath "${5:?}")
-shift 5
-[[ $image =~ @sha256:[0-9a-f]{64}$ && $config =~ ^sha256:[0-9a-f]{64}$ && $generation =~ ^[1-9][0-9]*$ && -x $scanner ]]
+generation=${2:?}
+out=${3:?}
+shift 3
+[[ $image =~ @sha256:[0-9a-f]{64}$ && $generation =~ ^[1-9][0-9]*$ && $# -gt 0 ]]
 mkdir -p "$out"
 stage=$(mktemp -d "$out/.scan.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
-docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
-	--tmpfs /home/pod:uid=1001,gid=2000,mode=0700 --user 1001:2000 \
-	--mount "type=bind,source=$scanner,target=/scanner,readonly" \
-	--entrypoint /bin/sh "$image" -eu -c '
-	export HOME="$POD_DAEMON_HOME" TMPDIR="$POD_DAEMON_HOME/tmp"
-	mkdir -p "$TMPDIR"
-	cp -R "$POD_DAEMON_HOME_TEMPLATE"/. "$HOME"/
-	skills=/etc/multica-sandbox/home-template/.claude/skills
-	if [ -d "$skills" ]; then
-		mkdir -p "$HOME/.claude"
-		cp -R "$skills" "$HOME/.claude/skills"
-	fi
-	cd "$HOME"
-	exec /scanner "$@"
-' scan "$@" >"$stage/inventory.json"
-jq -e --arg image "${image##*@}" --arg config "$config" \
-	'.image_digest == $image and .config_digest == $config and (.providers | length > 0)' "$stage/inventory.json" >/dev/null
+# The template and config files are part of the immutable image. Bind the
+# config pin to the image and the discovery settings used by this exporter.
+run() {
+	docker run --rm --network none --read-only --cap-drop ALL --security-opt=no-new-privileges \
+		--tmpfs /home/pod:uid=1001,gid=2000,mode=0700 --user 1001:2000 \
+		--entrypoint /bin/sh "$image" -eu -c '
+		export HOME="$POD_DAEMON_HOME" TMPDIR="$POD_DAEMON_HOME/tmp"
+		mkdir -p "$TMPDIR"
+		cp -R "$POD_DAEMON_HOME_TEMPLATE"/. "$HOME"/
+		skills=/etc/multica-sandbox/home-template/.claude/skills
+		if [ -d "$skills" ]; then
+			mkdir -p "$HOME/.claude"
+			cp -R "$skills" "$HOME/.claude/skills"
+		fi
+		cd "$HOME"
+		if [ "$1" = --config ]; then
+			printf "%s\\n" "$2" "$HOME" "$POD_DAEMON_HOME_TEMPLATE" "$skills" "${OPENCODE_CONFIG:-}"
+			exit
+		fi
+		exec /usr/local/bin/multica daemon export-local-skills --provider "$1"
+	' scan "$@"
+}
+config=$(run --config "${image##*@}" | sha256sum | cut -d' ' -f1)
+for provider in "$@"; do
+	[[ $provider =~ ^[a-z0-9_-]+$ && ! -e "$stage/$provider.scan" ]]
+	run "$provider" >"$stage/$provider.scan"
+	jq -es --arg p "$provider" '
+		if length == 1 and .[0].supported == true and (.[0].skills | type == "array") and
+		   all(.[0].skills[]; .provider == $p) then {($p): .[0]} else error("incomplete scan") end
+	' "$stage/$provider.scan" >"$stage/$provider.result"
+done
+jq -s --arg image "${image##*@}" --arg config "sha256:$config" \
+	'{image_digest:$image,config_digest:$config,providers:add}' "$stage"/*.result >"$stage/inventory.json"
 checksum=$(sha256sum "$stage/inventory.json" | cut -d' ' -f1)
-printf '{"image_digest":"%s","config_digest":"%s","inventory_digest":"sha256:%s","generation":%s}\n' \
+printf '{"image_digest":"%s","config_digest":"sha256:%s","inventory_digest":"sha256:%s","generation":%s}\n' \
 	"${image##*@}" "$config" "$checksum" "$generation" >"$stage/release.json"
 mv "$stage/inventory.json" "$out/"
 mv "$stage/release.json" "$out/"

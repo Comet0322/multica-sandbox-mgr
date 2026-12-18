@@ -15,7 +15,7 @@ func TestSkillRelease(t *testing.T) {
 	image := "sha256:" + strings.Repeat("1", 64)
 	config := "sha256:" + strings.Repeat("2", 64)
 	providers := []string{"claude", "codex"}
-	good := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"providers":{"claude":{"supported":true,"skills":[{"name":"abc","description":"first"}]},"codex":{"supported":false,"skills":[]}}}`, image, config)
+	good := fmt.Sprintf(`{"image_digest":%q,"config_digest":%q,"providers":{"claude":{"supported":true,"skills":[{"key":"abc","name":"abc","description":"first","source_path":"~/.claude/skills/abc","provider":"claude","root":"provider","can_disable":true,"file_count":1}]},"codex":{"supported":false,"skills":[]}}}`, image, config)
 	write := func(raw string, gen int64) SkillRelease {
 		t.Helper()
 		pin := SkillRelease{image, config, fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(raw))), gen}
@@ -29,7 +29,7 @@ func TestSkillRelease(t *testing.T) {
 	}
 	want := write(good, 2)
 	pin, reports, err := ReadSkillRelease(dir, providers, SkillRelease{})
-	if err != nil || pin != want || string(reports["codex"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":false,"skills":[]}`, image) || string(reports["claude"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":true,"skills":[{"name":"abc","description":"first"}]}`, image) {
+	if err != nil || pin != want || string(reports["codex"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":false,"skills":[]}`, image) || string(reports["claude"]) != fmt.Sprintf(`{"image_digest":%q,"generation":2,"supported":true,"skills":[{"key":"abc","name":"abc","description":"first","source_path":"~/.claude/skills/abc","provider":"claude","root":"provider","can_disable":true,"file_count":1}]}`, image) {
 		t.Fatalf("release %+v reports %s: %v", pin, reports, err)
 	}
 	if _, again, err := ReadSkillRelease(dir, providers, pin); err != nil || again != nil {
@@ -39,7 +39,8 @@ func TestSkillRelease(t *testing.T) {
 		{"wrong image", image, config}, {"wrong config", config, image}, {"missing provider", "codex", "other"},
 		{"missing supported", `"supported":false,`, ""}, {"null skills", "[]", "null"}, {"missing skills", `,"skills":[]`, ""},
 		{"unsupported with skills", "true", "false"}, {"unknown field", `"description"`, `"body"`}, {"duplicate key", `"name":`, `"name":"b","name":`},
-		{"duplicate name", `"first"}`, `"first"},{"name":"abc"}`}, {"blank name", "abc", " "}, {"partial", "}}}", "}}"}, {"trailing", "}}}", "}}}{}"},
+		{"duplicate key in summaries", `"file_count":1}`, `"file_count":1},{"key":"abc","name":"def","provider":"claude","source_path":"~/def","file_count":1}`},
+		{"wrong provider", `"provider":"claude"`, `"provider":"codex"`}, {"untrusted path", "abc", "../x"}, {"no files", `"file_count":1`, `"file_count":0`}, {"blank name", `"name":"abc"`, `"name":" "`}, {"partial", "}}}", "}}"}, {"trailing", "}}}", "}}}{}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			write(strings.Replace(good, tc.old, tc.new, 1), 3)

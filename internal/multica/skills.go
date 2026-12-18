@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -26,8 +27,25 @@ type SkillRelease struct {
 }
 
 type skillSummary struct {
+	Key         string `json:"key"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	SourcePath  string `json:"source_path"`
+	Provider    string `json:"provider"`
+	Root        string `json:"root,omitempty"`
+	Plugin      string `json:"plugin,omitempty"`
+	CanDisable  bool   `json:"can_disable,omitempty"`
+	FileCount   int    `json:"file_count"`
+}
+
+func (s skillSummary) valid(provider string) bool {
+	switch s.Root {
+	case "", "provider", "universal", "plugin":
+	default:
+		return false
+	}
+	return s.Provider == provider && strings.TrimSpace(s.Name) != "" && strings.TrimSpace(s.SourcePath) != "" && s.FileCount > 0 &&
+		s.Key != "" && strings.TrimSpace(s.Key) == s.Key && path.Clean(s.Key) == s.Key && !path.IsAbs(s.Key) && !strings.HasPrefix(s.Key, "..") && s.Key != "."
 }
 
 type providerSkills struct {
@@ -95,10 +113,10 @@ func ReadSkillRelease(dir string, providers []string, previous SkillRelease) (Sk
 		}
 		seen := map[string]bool{}
 		for _, skill := range p.Skills {
-			if strings.TrimSpace(skill.Name) == "" || strings.TrimSpace(skill.Name) != skill.Name || strings.ContainsAny(skill.Name, "/\\\x00\r\n") || seen[skill.Name] {
-				return pin, nil, errors.New("invalid or duplicate skill name")
+			if !skill.valid(provider) || seen[skill.Key] {
+				return pin, nil, errors.New("invalid skill summary or duplicate key")
 			}
-			seen[skill.Name] = true
+			seen[skill.Key] = true
 		}
 		body, err := json.Marshal(struct {
 			Image      string `json:"image_digest"`
