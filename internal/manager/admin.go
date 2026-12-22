@@ -29,6 +29,7 @@ func newAdminHandler(src adminSource) http.Handler {
 		writeJSON(w, http.StatusOK, src.Leases())
 	})
 	mux.HandleFunc("GET /v1/dispatch", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, http.StatusOK, src.Dispatch())
 	})
 	mux.HandleFunc("GET /dispatch", serveDispatchPage)

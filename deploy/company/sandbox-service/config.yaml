@@ -1,4 +1,4 @@
-# For the sandbox service's operators: the entries of its config.yaml (v0.5.1)
+# For the sandbox service's operators: the entries of its config.yaml (v0.6.0)
 # for the manager's locked runtime, as kind runs them
 # (deploy/locked/sandbox-service.patch). Merge them into the service's own
 # config.yaml, which follows its deploy/strict: no egress_proxy, so no pod

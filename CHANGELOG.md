@@ -25,6 +25,35 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.5.1] - 2026-12-22
+
+### Fixed
+
+- The dispatch grid and phase totals now count the same live Pods, including
+  lingering holds. Paused snapshots and failed Pods have no square.
+- A delayed refresh can no longer restore a deleted Pod or clear a newer
+  error. When the inventory expires, the page marks live counts unavailable.
+
+### Pins, Migration, Compatibility
+
+- Multica v0.11.0, fork `security/v0.11.0` at
+  `738d386698ca0378053a27135e663dfb07de3a54`. The manager requires Go
+  1.26.10 and pins toolchain go1.27.5. Both images use `golang:1.27.5-alpine`.
+- No migration from v0.5.0.
+- Release scenarios on kind with the stock Multica v0.11.0 backend and
+  fork daemon, using the fake Claude agent. Template mode uses Kubernetes
+  directly. Remote mode uses the sandbox service v0.6.0 candidate
+  `216b1b2` with execd `720eb5f`. Evidence for the tagged v0.5.1 commit
+  is in `v0.5.1/template/` and `v0.5.1/remote/` in the release archive.
+  Each run's `head` records the exact commit.
+
+### Deploying
+
+- Follow the [upgrade steps](docs/DEPLOYMENT.md#upgrading-from-v050).
+  In remote mode, roll out sandbox service v0.6.0 first. Older services
+  keep serving tasks but cannot supply the live count. No new manager
+  settings, credentials or permissions are needed.
+
 ## [v0.4.0] - 2026-12-10
 
 The manager on sandbox service v0.5.1: the locked runtime's holds keep
@@ -526,7 +555,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.1...HEAD
+[v0.5.1]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.0...v0.5.1
 [v0.4.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...v0.4.0
 [v0.3.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...v0.3.0
 [v0.2.2]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.1...v0.2.2
