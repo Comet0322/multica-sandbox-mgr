@@ -588,27 +588,77 @@ function render(v) {
 	focus(focused);
 }
 
-async function refresh() {
-	const status = document.getElementById("status");
+// Leave room for the manager's eight-second inventory deadline within
+// each ten-second poll. Allow one more poll to refresh the previous view.
+const REQUEST_MS = 9000;
+const VIEW_MS = REFRESH_MS + REQUEST_MS;
+let pending, reading, expiry;
+
+// Use local elapsed time only. The wall clock covers sleep on platforms
+// where performance.now pauses, and a backwards clock jump fails closed.
+function elapsed(start) {
+	const wall = Date.now() - start.wall;
+	return wall < 0 ? Infinity : Math.max(wall, performance.now() - start.tick);
+}
+
+function stale(reason) {
+	clearTimeout(expiry);
+	reading = null;
+	if (lastView?.pod_display) {
+		lastView = { ...lastView, pod_display: undefined };
+		render(lastView);
+	}
 	const error = document.getElementById("error");
+	error.style.display = "block";
+	error.textContent = "Could not read /v1/dispatch: " + reason + (lastOK ? ". Showing the last good task and workspace data." : ".");
+	const status = document.getElementById("status");
+	status.className = "status stale";
+	status.textContent = lastOK ? "Stale since " + new Date(lastOK).toLocaleTimeString() : "Unavailable";
+}
+
+function checkAge() {
+	if (reading && elapsed(reading) >= VIEW_MS) stale("reading expired");
+}
+
+async function refresh() {
+	checkAge();
+	pending?.abort();
+	const request = new AbortController();
+	pending = request;
+	const start = { wall: Date.now(), tick: performance.now() };
+	const timeout = setTimeout(() => {
+		if (request.signal.aborted) return;
+		request.abort();
+		stale("request timed out");
+	}, REQUEST_MS);
 	try {
-		const res = await fetch("v1/dispatch", { cache: "no-store" });
+		const res = await fetch("v1/dispatch", { cache: "no-store", signal: request.signal });
+		if (request.signal.aborted) return;
 		if (!res.ok) throw new Error("HTTP " + res.status);
 		const v = await res.json();
-		lastView = v;
+		if (request.signal.aborted) return;
+		// A resumed tab can deliver the body before the timeout callback.
+		const age = elapsed(start);
+		if (age >= REQUEST_MS) return stale("request timed out");
 		render(v);
+		lastView = v;
 		lastOK = Date.now();
-		error.style.display = "none";
+		reading = start;
+		clearTimeout(expiry);
+		expiry = setTimeout(() => stale("reading expired"), VIEW_MS - age);
+		document.getElementById("error").style.display = "none";
+		const status = document.getElementById("status");
 		status.className = "status";
 		status.textContent = "Updated " + new Date(v.at).toLocaleTimeString();
 	} catch (e) {
-		error.style.display = "block";
-		error.textContent = "Could not read /v1/dispatch: " + e.message + (lastOK ? ". Showing the last good reading." : ".");
-		status.className = "status stale";
-		if (lastOK) status.textContent = "Stale since " + new Date(lastOK).toLocaleTimeString();
+		if (!request.signal.aborted) stale(e.message);
+	} finally {
+		clearTimeout(timeout);
 	}
 }
 
+document.addEventListener("visibilitychange", checkAge);
+window.addEventListener("pageshow", checkAge);
 document.getElementById("showIdle").checked = showIdle;
 document.getElementById("showIdle").addEventListener("change", e => setShowIdle(e.target.checked));
 dark.addEventListener("change", () => { if (lastView) render(lastView); });

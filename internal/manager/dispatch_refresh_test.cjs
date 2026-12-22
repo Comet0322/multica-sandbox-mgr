@@ -90,3 +90,12 @@ test("resume after sleep expires the display and rejects delayed delivery before
 	assert.equal(p.nodes.status.className, "status stale");
 	assert.equal(p.window.view.pod_display, undefined);
 });
+
+test("no new poll leaves the last reading visibly expired", async t => {
+	const p = page(t);
+	p.requests[0].reply(two);
+	await flush();
+	t.mock.timers.tick(20000);
+	assert.equal(p.nodes.status.className, "status stale");
+	assert.equal(p.window.view.pod_display, undefined);
+});
