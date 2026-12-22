@@ -2,11 +2,13 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	_ "embed"
 	"net/http"
 	"time"
 
 	"sandbox-manager/internal/core"
+	"sandbox-manager/internal/sandbox"
 )
 
 // The dispatch view: how the live pods are shared between the workspaces, as
@@ -27,6 +29,8 @@ type DispatchView struct {
 	Totals DispatchTotals `json:"totals"`
 	// Pods lists every pod, in creation order.
 	Pods []DispatchPod `json:"pods"`
+	// PodDisplay is omitted when the physical inventory is unavailable.
+	PodDisplay *sandbox.LivePods `json:"pod_display,omitempty"`
 }
 
 // DispatchPod is what one pod is doing.
@@ -159,7 +163,27 @@ type DispatchTotals struct {
 
 // Dispatch reports the pool's sharing now.
 func (m *Manager) Dispatch() DispatchView {
-	return m.dispatch(m.core.View())
+	live := m.livePods()
+	v := m.dispatch(m.core.View())
+	v.PodDisplay = live
+	return v
+}
+
+// Share a list across overlapping page refreshes without reusing it on a later poll.
+func (m *Manager) livePods() *sandbox.LivePods {
+	if m.readLive == nil {
+		return nil
+	}
+	started := time.Now()
+	m.displayMu.Lock()
+	defer m.displayMu.Unlock()
+	if m.displayRead.Before(started) {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		m.display = m.readLive(ctx)
+		m.displayRead = time.Now()
+	}
+	return m.display
 }
 
 func (m *Manager) dispatch(view core.View) DispatchView {

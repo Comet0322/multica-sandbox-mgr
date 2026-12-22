@@ -23,7 +23,8 @@ func TestLivePodsScopesPhysicalIdentityToThisManager(t *testing.T) {
 		{"stale", `[]`, time.Minute, 200, -1},
 		{"missing list", `null`, 0, 200, -1},
 		{"missing UID", `[{"sandboxId":"ours","generation":2}]`, 0, 200, -1},
-		{"duplicate UID", `[` + own + `,` + own + `]`, 0, 200, -1},
+		{"duplicate UID", `[` + own + `,{"sandboxId":"other","generation":1,"uid":"physical"}]`, 0, 200, -1},
+		{"duplicate sandbox", `[` + own + `,{"sandboxId":"ours","generation":2,"uid":"second"}]`, 0, 200, -1},
 		{"wrong generation", `[{"sandboxId":"ours","generation":1,"uid":"old"}]`, 0, 200, -1},
 		{"not adopted", `[{"sandboxId":"restoring","generation":1,"uid":"new"}]`, 0, 200, -1},
 	} {

@@ -859,10 +859,22 @@ The admin listener serves, read-only:
   `phase`, `kind`, `workspace_id`, `key`, `task_id`,
   `hold_remaining_seconds`, `initiators`, `reason`), each workspace's share
   and its tasks (queued, starting, running, recently ended), and totals.
+  The optional `pod_display` gives the physical inventory at `observed_at`.
+  Its `by_uid` maps each live Kubernetes Pod UID to a `pods[].id`.
+  The pool counters retain their dispatch accounting meanings.
+  In remote mode install a sandbox service with `GET /v1/live-pods` first.
+  The manager checks each sandbox generation and excludes other instances
+  sharing the client key. Template mode uses the existing namespace and
+  managed-by selector. No new Kubernetes permissions are needed.
 - **`GET /dispatch`**: a page that shows `/v1/dispatch` and reads it again
   every 10 seconds: each pod's kind and phase, whether pods are broken, pod
   creation failures with their reason, each workspace's pods against its
   target, and the latest pod failures with what to do.
+  Each live Pod has one square. A held sandbox with a Pod counts as
+  lingering. Held snapshots without Pods appear separately. Pending Pods
+  count, terminating and terminal Pods do not. An unavailable inventory,
+  a reading older than ten seconds or an unmatched phase makes the live
+  count unavailable. A failed page refresh marks the last reading stale.
 
 `/readyz` on the pod listener is 200 on the leader and on a follower that
 reads the leadership (`follower`, naming the leader), 503 on one that

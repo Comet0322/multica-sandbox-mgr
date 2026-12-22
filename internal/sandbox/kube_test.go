@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -608,5 +609,30 @@ func TestKubeShowsRecentFailuresNewestFirst(t *testing.T) {
 		if inv.Failures[i].At.After(inv.Failures[i-1].At) {
 			t.Fatalf("failure %d is newer than %d", i, i-1)
 		}
+	}
+}
+
+func TestLivePodsUsesManagedNonterminalPods(t *testing.T) {
+	t.Parallel()
+	pod := func(name string, phase corev1.PodPhase) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: kubeNS, Name: name, UID: types.UID("uid-" + name), Labels: map[string]string{sandbox.ManagedByLabel: sandbox.ManagedByValue}}, Status: corev1.PodStatus{Phase: phase}}
+	}
+	deleting := pod("deleting", corev1.PodRunning)
+	now := metav1.Now()
+	deleting.DeletionTimestamp = &now
+	other := pod("foreign", corev1.PodRunning)
+	other.Labels = nil
+	client := fake.NewSimpleClientset(deleting, other, pod("pending", corev1.PodPending), pod("done", corev1.PodSucceeded), pod("failed", corev1.PodFailed), pod("running", corev1.PodRunning))
+	svc, err := sandbox.NewKube(sandbox.KubeConfig{Client: client, Namespace: kubeNS, Template: kubeTemplate()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := svc.LivePods(t.Context())
+	if got == nil || len(got.ByUID) != 2 || got.ByUID["uid-pending"] != "pending" || got.ByUID["uid-running"] != "running" {
+		t.Fatalf("live inventory %+v", got)
+	}
+	client.PrependReactor("list", "pods", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("list failed") })
+	if got := svc.LivePods(t.Context()); got != nil {
+		t.Fatalf("failed list returned %+v", got)
 	}
 }

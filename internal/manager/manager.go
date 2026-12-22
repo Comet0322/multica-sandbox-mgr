@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"sandbox-manager/internal/core"
@@ -293,6 +294,12 @@ type Manager struct {
 	core   *core.Core
 	source *tasksource.Source
 	pool   PodSide
+
+	readLive    func(context.Context) *sandbox.LivePods
+	displayMu   sync.Mutex
+	display     *sandbox.LivePods
+	displayRead time.Time
+
 	// real is the pool side when it is the real one (package pool), nil for
 	// a simulated one.
 	real *pool.Pool
@@ -370,7 +377,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		if err != nil {
 			return nil, err
 		}
-		svc, m.podRun = remote, remote.Run
+		svc, m.podRun, m.readLive = remote, remote.Run, remote.LivePods
 		maxPods = remote.MaxPods()
 	}
 	if svc == nil && sim == nil {
@@ -384,7 +391,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		if err != nil {
 			return nil, err
 		}
-		svc, m.podRun = kube, kube.Run
+		svc, m.podRun, m.readLive = kube, kube.Run, kube.LivePods
 		maxPods, noPause = kube.MaxPods(), true
 	}
 	m.maxPods, m.noPause = maxPods, noPause

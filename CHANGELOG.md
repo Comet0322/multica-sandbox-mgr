@@ -25,6 +25,14 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Fixed
+
+- The dispatch grid and phase totals now count the same live Pods, including
+  lingering holds. Paused snapshots and failed Pods have no square. Upgrade
+  the sandbox service to support `GET /v1/live-pods` before the manager.
+  With an older service the page marks live counts unavailable. No migration
+  or new permissions are needed.
+
 ## [v0.4.0] - 2026-12-10
 
 The manager on sandbox service v0.5.1: the locked runtime's holds keep
