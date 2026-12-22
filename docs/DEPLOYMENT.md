@@ -8,6 +8,20 @@ Multica it is one account's local daemon: it serves every workspace that
 account belongs to, finds new ones by itself, and needs no workspace list
 (SIGHUP looks again at once).
 
+## Upgrading from v0.5.0
+
+In service mode, first complete the [sandbox service v0.6.0 upgrade](https://github.com/Comet0322/sandbox-service/blob/v0.6.0/docs/DEPLOYMENT.md#upgrading-to-v060).
+Raise `runtimes_version` when changing the execd or pod image and check
+that every replica serves the new runtime set. Older replicas lack
+`GET /v1/live-pods`, so the page can show the live count as unavailable
+during a mixed rollout. Template mode skips this step.
+
+Build both images at v0.5.1 as below, update the pod template and roll
+the manager Deployment. Keep the same settings, credentials, permissions
+and database. Check `/readyz` and the live counts on `/dispatch`. There
+is no migration. To roll back, restore the previous manager and pod image
+references before reverting the service.
+
 ## One namespace: Multica, the manager and its pods
 
 Everything runs in one namespace:
@@ -56,13 +70,13 @@ electing one leader (see [Two replicas](#two-replicas-one-leader)).
    version as their tag:
 
    ```bash
-   git checkout v0.4.0
-   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.4.0 \
+   git checkout v0.5.1
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.5.1 \
      --build-arg COMMIT=$(git rev-parse --short HEAD) \
-     -t <registry>/multica-sandbox-manager:v0.4.0 .
+     -t <registry>/multica-sandbox-manager:v0.5.1 .
    docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-     --build-arg VERSION=v0.4.0 -t <registry>/multica-sandbox-pod:v0.4.0 .
-   docker run --rm <registry>/multica-sandbox-manager:v0.4.0 -version
+     --build-arg VERSION=v0.5.1 -t <registry>/multica-sandbox-pod:v0.5.1 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.5.1 -version
    ```
 
    | Image | Tag | Built from |
@@ -873,8 +887,11 @@ The admin listener serves, read-only:
   Each live Pod has one square. A held sandbox with a Pod counts as
   lingering. Held snapshots without Pods appear separately. Pending Pods
   count, terminating and terminal Pods do not. An unavailable inventory,
-  a reading older than ten seconds or an unmatched phase makes the live
-  count unavailable. A failed page refresh marks the last reading stale.
+  a service reading over ten seconds old at the manager or an unmatched
+  phase makes the live count unavailable. The page allows nine seconds
+  per request and expires a reading 19 seconds after the request started.
+  On failure or expiry it hides live counts and marks the last task and
+  workspace data stale.
 
 `/readyz` on the pod listener is 200 on the leader and on a follower that
 reads the leadership (`follower`, naming the leader), 503 on one that

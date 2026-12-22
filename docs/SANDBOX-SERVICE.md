@@ -5,8 +5,9 @@ With `SANDBOX_SERVICE_URL` set, the manager takes its pods from the
 creating them. Each pod is a sandbox there. The manager decides when a pod is
 created, paused, resumed and deleted; the service runs the pod and moves its
 files. The code is `internal/sandbox/remote.go`; the service versions it was
-checked with are in the [CHANGELOG](../CHANGELOG.md) (v0.4.0: sandbox service
-v0.5.1).
+checked with are in the [CHANGELOG](../CHANGELOG.md) (v0.5.1 with sandbox
+service v0.6.0). The dispatch page uses `GET /v1/live-pods` with the same
+client key. An older service leaves the live count unavailable.
 
 ## The calls
 
