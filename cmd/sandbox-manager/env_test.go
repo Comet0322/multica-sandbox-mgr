@@ -283,16 +283,18 @@ func TestLoadSettingsRefusesBadSettings(t *testing.T) {
 		set  map[string]string
 		want string
 	}{
-		"bad duration":      {map[string]string{"SANDBOX_HOLD_TIMEOUT": "soon"}, "SANDBOX_HOLD_TIMEOUT"},
-		"negative duration": {map[string]string{"SANDBOX_POD_MAX_IDLE": "-1m"}, "SANDBOX_POD_MAX_IDLE"},
-		"bad drain":         {map[string]string{"SANDBOX_MANAGER_DRAIN": "a while"}, "SANDBOX_MANAGER_DRAIN"},
-		"bad pod count":     {map[string]string{"SANDBOX_MAX_PODS": "-2"}, "SANDBOX_MAX_PODS"},
-		"no pod template":   {map[string]string{"SANDBOX_POD_TEMPLATE": ""}, "SANDBOX_POD_TEMPLATE is required"},
-		"bad models":        {map[string]string{"SANDBOX_MODELS": "claude"}, "SANDBOX_MODELS"},
-		"no database":       {map[string]string{"SANDBOX_DATABASE_URL": ""}, "SANDBOX_DATABASE_URL or SANDBOX_DATABASE_URL_FILE is required"},
-		"no payload key":    {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": ""}, "SANDBOX_PAYLOAD_KEY_FILE is required"},
-		"short key":         {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": testdata("pod.yaml")}, "SANDBOX_PAYLOAD_KEY_FILE"},
-		"missing key file":  {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": testdata("no-such-key")}, "SANDBOX_PAYLOAD_KEY_FILE: cannot read"},
+		"bad duration":             {map[string]string{"SANDBOX_HOLD_TIMEOUT": "soon"}, "SANDBOX_HOLD_TIMEOUT"},
+		"negative duration":        {map[string]string{"SANDBOX_POD_MAX_IDLE": "-1m"}, "SANDBOX_POD_MAX_IDLE"},
+		"bad drain":                {map[string]string{"SANDBOX_MANAGER_DRAIN": "a while"}, "SANDBOX_MANAGER_DRAIN"},
+		"bad pod count":            {map[string]string{"SANDBOX_MAX_PODS": "-2"}, "SANDBOX_MAX_PODS"},
+		"no pod template":          {map[string]string{"SANDBOX_POD_TEMPLATE": ""}, "SANDBOX_POD_TEMPLATE is required"},
+		"bad models":               {map[string]string{"SANDBOX_MODELS": "claude"}, "SANDBOX_MODELS"},
+		"relative skills":          {map[string]string{"SANDBOX_SKILL_DIR": "relative", "SANDBOX_PROVIDERS": "claude"}, "SANDBOX_SKILL_DIR"},
+		"skills without providers": {map[string]string{"SANDBOX_SKILL_DIR": "/skills", "SANDBOX_PROVIDERS": ""}, "SANDBOX_PROVIDERS"},
+		"no database":              {map[string]string{"SANDBOX_DATABASE_URL": ""}, "SANDBOX_DATABASE_URL or SANDBOX_DATABASE_URL_FILE is required"},
+		"no payload key":           {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": ""}, "SANDBOX_PAYLOAD_KEY_FILE is required"},
+		"short key":                {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": testdata("pod.yaml")}, "SANDBOX_PAYLOAD_KEY_FILE"},
+		"missing key file":         {map[string]string{"SANDBOX_PAYLOAD_KEY_FILE": testdata("no-such-key")}, "SANDBOX_PAYLOAD_KEY_FILE: cannot read"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

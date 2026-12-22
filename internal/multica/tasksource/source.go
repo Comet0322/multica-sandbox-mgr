@@ -64,6 +64,8 @@ type Config struct {
 	// for every runtime of that provider; no pod is asked for it. A provider
 	// not listed is answered from a pod's report (see multica.ModelCatalog).
 	Models map[string]json.RawMessage
+	// SkillDir is the optional read-only runtime skill release directory.
+	SkillDir string
 	// ReadOverrides returns the per-workspace overrides file, read on every
 	// Sync. Nil means no overrides.
 	ReadOverrides func() ([]byte, error)

@@ -236,6 +236,12 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		fail("SANDBOX_MODELS: %v", err)
 	}
 	s.config.Models = models
+	if dir := getenv("SANDBOX_SKILL_DIR"); dir != "" {
+		if !filepath.IsAbs(dir) || len(s.config.Providers) == 0 {
+			fail("SANDBOX_SKILL_DIR requires an absolute directory and explicit SANDBOX_PROVIDERS")
+		}
+		s.config.SkillDir = dir
+	}
 	kinds, err := runtimeKinds(getenv("SANDBOX_RUNTIMES"))
 	if err != nil {
 		fail("SANDBOX_RUNTIMES: %v", err)
