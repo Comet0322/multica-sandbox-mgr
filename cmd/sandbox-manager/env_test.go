@@ -18,6 +18,7 @@ import (
 	"sandbox-manager/internal/manager"
 	"sandbox-manager/internal/multica"
 	"sandbox-manager/internal/policy"
+	"sandbox-manager/internal/sandbox"
 	"sandbox-manager/internal/store"
 )
 
@@ -48,7 +49,7 @@ func baseEnv() map[string]string {
 
 // nopStore is a dispatch record that keeps nothing, for a manager that is
 // never restarted, and a leadership no other replica wants.
-type nopStore struct{}
+type nopStore struct{ sandbox.CreateJournal }
 
 func (nopStore) Load(context.Context) (core.Record, error)                  { return core.Record{}, nil }
 func (nopStore) Write(context.Context, []core.PodRow, []core.TaskRow) error { return nil }

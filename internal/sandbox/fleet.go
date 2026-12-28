@@ -147,6 +147,9 @@ func (f *Fleet) Operations() (map[string]int, map[string]Retry) {
 }
 
 func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
+	if err := f.restoreCreates(ctx, f.members); err != nil {
+		return err
+	}
 	all, err := f.listHeld(ctx, held)
 	if err != nil {
 		return err

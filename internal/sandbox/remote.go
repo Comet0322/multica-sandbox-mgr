@@ -32,6 +32,9 @@ const (
 // RemoteConfig configures a RemoteService.
 type RemoteConfig struct {
 	partitioned bool
+	// Journal is required for remote HA. The production command supplies
+	// its fenced dispatch store. Standalone services can run without HA.
+	Journal CreateJournal
 	// TaskSlots overrides the daemon capacity. Zero defaults to one.
 	TaskSlots int
 	// URL is the sandbox service's lifecycle API, http://host:port.
@@ -87,6 +90,7 @@ type RemoteService struct {
 	problem         string
 	retries         map[string]Retry
 	pendingNonce    string
+	pendingSlots    int
 	ramp            int
 	operationErrors map[string]int
 	prunedTotal     int
@@ -401,29 +405,80 @@ func (r *RemoteService) owns(sb remoteSandbox) bool {
 	return rt == r.cfg.Runtime || (!r.cfg.partitioned && rt == "")
 }
 
+// CreateJournal bridges the interval between sending a create and
+// learning its sandbox ID, including across changes of leadership.
+type CreateJournal interface {
+	PendingCreates(ctx context.Context, instance string) (map[string]string, error)
+	SetCreate(ctx context.Context, instance, runtime, intent string, resolved bool) error
+}
+
+// The nonce and the original slot count reconstruct the entire request.
+// The ticket is derived from the unchanged payload key, never persisted.
+func (r *RemoteService) recordCreate(ctx context.Context, nonce string, slots int, resolved bool) error {
+	if r.cfg.Journal == nil {
+		return nil
+	}
+	return r.cfg.Journal.SetCreate(ctx, r.cfg.Instance, r.cfg.Runtime, nonce+":"+strconv.Itoa(slots), resolved)
+}
+
+func (r *RemoteService) restoreCreates(ctx context.Context, members map[string]*RemoteService) error {
+	if r.cfg.Journal == nil {
+		return nil
+	}
+	pending, err := r.cfg.Journal.PendingCreates(ctx, r.cfg.Instance)
+	if err != nil {
+		return err
+	}
+	for runtime, intent := range pending {
+		member := members[runtime]
+		if member == nil {
+			return fmt.Errorf("pending create for removed runtime %q; restore and drain it first", runtime)
+		}
+		nonce, raw, _ := strings.Cut(intent, ":")
+		slots, err := strconv.Atoi(raw)
+		if err != nil || slots < 1 || nonce == "" {
+			return fmt.Errorf("invalid create reservation for runtime %q", runtime)
+		}
+		member.mu.Lock()
+		member.pendingNonce, member.pendingSlots = nonce, slots
+		member.mu.Unlock()
+	}
+	return nil
+}
+
 func (r *RemoteService) create(ctx context.Context) bool {
 	unlock := r.lock()
 	if r.pendingNonce == "" {
 		r.pendingNonce = randomHex(16)
+		r.pendingSlots = max(1, r.cfg.TaskSlots)
 	}
-	nonce := r.pendingNonce
+	nonce, slots := r.pendingNonce, r.pendingSlots
 	unlock()
 	ticket := r.ticketFor(nonce)
 	body := map[string]any{
 		"extensions": map[string]any{"runtime": r.cfg.Runtime},
-		"env":        map[string]string{PodTicketEnv: ticket, MaxTasksEnv: strconv.Itoa(max(1, r.cfg.TaskSlots))},
+		"env":        map[string]string{PodTicketEnv: ticket, MaxTasksEnv: strconv.Itoa(slots)},
 		"metadata":   map[string]string{remoteInstanceKey: r.cfg.Instance, remoteNonceKey: nonce},
 	}
 	var sb remoteSandbox
-	_, err := r.call(ctx, http.MethodPost, "/sandboxes", body, map[string]string{"Idempotency-Key": nonce}, &sb)
-	defer r.lock()()
-	r.creating--
-	if err == nil && r.cfg.partitioned && (!r.owns(sb) || sb.Metadata[remoteInstanceKey] != r.cfg.Instance || sb.Metadata[remoteNonceKey] != nonce) {
+	err := r.recordCreate(ctx, nonce, slots, false)
+	if err == nil {
+		_, err = r.call(ctx, http.MethodPost, "/sandboxes", body, map[string]string{"Idempotency-Key": nonce}, &sb)
+	}
+	if err == nil && (r.cfg.partitioned || r.cfg.Journal != nil) && (!r.owns(sb) || sb.Metadata[remoteInstanceKey] != r.cfg.Instance || sb.Metadata[remoteNonceKey] != nonce) {
 		err = errors.New("create returned a different sandbox identity")
+	}
+	if err == nil && r.cfg.Journal != nil && sb.Status.State == "" {
+		err = errors.New("create returned no state")
 	}
 	if err == nil && sb.ID == "" {
 		err = errors.New("create returned no sandbox ID")
 	}
+	if err == nil {
+		err = r.recordCreate(ctx, nonce, slots, true)
+	}
+	defer r.lock()()
+	r.creating--
 	if err != nil {
 		r.failedLocked("create", err)
 		return false
@@ -502,12 +557,23 @@ func (r *RemoteService) tick(ctx context.Context) {
 		checking = append(checking, id)
 		known[id] = r.cfg.Runtime
 	}
+	nonce, slots := r.pendingNonce, r.pendingSlots
 	cooling := r.cfg.Now().Before(r.retries["list"].Until)
 	r.mu.Unlock()
 	if cooling {
 		return
 	}
 	remote, err := r.reconcileList(ctx, known, true)
+	var committed remoteSandbox
+	if err == nil && nonce != "" {
+		for _, sb := range remote {
+			if sb.Metadata[remoteNonceKey] == nonce {
+				committed = sb
+				err = r.recordCreate(ctx, nonce, slots, true)
+				break
+			}
+		}
+	}
 	if err != nil {
 		defer r.lock()()
 		r.failedLocked("list", err)
@@ -530,13 +596,8 @@ func (r *RemoteService) tick(ctx context.Context) {
 		}
 	}
 	// A timed-out POST may already have committed. Reconcile even if demand fell.
-	if r.pendingNonce != "" {
-		for _, sb := range remote {
-			if sb.Metadata[remoteNonceKey] == r.pendingNonce {
-				r.createdLocked(sb, r.ticketFor(r.pendingNonce))
-				break
-			}
-		}
+	if committed.ID != "" {
+		r.createdLocked(committed, r.ticketFor(nonce))
 	}
 	// A previous leader's unheld create can become visible after Adopt.
 	// Retire it like an adoption spare, before deciding on resumes or
@@ -578,7 +639,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 	if now.Before(r.wantUntil) {
 		want++
 	}
-	ready, live := 0, 0
+	ready, live, waiting := 0, 0, 0
 	var free []*remotePod
 	for _, pd := range r.pods {
 		if pd.state == PodStarting || pd.state == PodFree {
@@ -586,6 +647,9 @@ func (r *RemoteService) tick(ctx context.Context) {
 		}
 		if pd.state == PodFree {
 			free = append(free, pd)
+		}
+		if pd.state == PodResuming && pd.askedAt.IsZero() && remote[string(pd.id)].Status.State == remotePaused {
+			waiting++
 		}
 		if pd.state != PodLost && pd.state != PodPaused {
 			live++
@@ -614,7 +678,8 @@ func (r *RemoteService) tick(ctx context.Context) {
 	}
 	// The first POST replays the outstanding key, even if demand fell.
 	// Its reservation transfers to creating under this lock.
-	if r.pendingNonce != "" && live+len(r.deleting) < r.cfg.MaxPods {
+	// Restored resumes that have not been sent wait behind that reservation.
+	if r.pendingNonce != "" && live-waiting+len(r.deleting) < r.cfg.MaxPods {
 		toCreate = max(1, toCreate)
 	}
 	switch {
@@ -1154,6 +1219,9 @@ func (r *RemoteService) MarkTask(ctx context.Context, id PodID, task string) err
 // wanted (the listings bring it there), and deletes the rest of this
 // manager's.
 func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
+	if err := r.restoreCreates(ctx, map[string]*RemoteService{r.cfg.Runtime: r}); err != nil {
+		return err
+	}
 	remote, err := r.listHeld(ctx, held)
 	if err != nil {
 		return err
@@ -1184,6 +1252,11 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 		sb := remote[id]
 		h, keep := want[PodID(id)]
 		nonce := sb.Metadata[remoteNonceKey]
+		// The reservation already accounts for this unleased create.
+		// Reconcile it in tick, before replacing it or admitting a resume.
+		if !keep && nonce != "" && nonce == r.pendingNonce {
+			continue
+		}
 		if !keep || nonce == "" || sb.Status.State == remoteFailed || sb.Status.State == remoteStopping {
 			if sb.Status.State != remotePaused {
 				r.retireLocked(PodID(id))

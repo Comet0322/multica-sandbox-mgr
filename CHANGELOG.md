@@ -41,20 +41,20 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Multica v0.11.0, fork `security/v0.11.0` at
   `738d386698ca0378053a27135e663dfb07de3a54`. Go 1.26.10,
   toolchain go1.27.5, both builds on `golang:1.27.5-alpine`.
-- No database migration from v0.5.1. The existing kind columns hold
+- Migration 00004 adds a per-instance, per-runtime create journal.
+  A new leader can replay an unanswered service create under its original
+  key without spending another slot. Existing kind columns still hold
   daemon IDs. Keep the incumbent `pool` and `clean` identifiers.
-- Candidate verification on local kind uses the stock v0.11.0 backend,
-  fake-agent pods and local `sandbox-service:dev` image `27d541d93e54`.
-  Under `/tmp/mr-fix/v0.6.0/`, see `template/` and `remote/` for both
-  scenario suites, `pools/` for legacy takeover and `dual-ha/` and
-  `legacy-ha/` for failover. Each timestamped run records the exact
-  candidate commit in `head`, its result in `exit-code` and cleanup in
-  `leftovers`. The local image returns HTTP 501 for live Pods. Use
-  sandbox service v0.6.0 for the live grid.
+- Candidate verification uses isolated kind with Multica v0.11.0 and
+  sandbox service v0.6.0 (`05fef15`). See
+  `/tmp/mriso.SLhYmtEF/evidence/` for the timestamped template and remote
+  scenario directories and HA, locked and company runs. Each records the
+  candidate commit in `head`, result in `exit-code` and cleanup in `leftovers`.
 
 ### Deploying
 
-- Roll out v0.6.0 with legacy settings first. Existing configurations and
+- Stop older replicas and settle outstanding service requests before
+  starting v0.6.0 with legacy settings. Existing configurations and
   daemon identities still work. To enable `SANDBOX_POOLS`, configure the
   service templates and allowlist, then switch all replicas together.
   Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).

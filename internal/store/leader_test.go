@@ -262,3 +262,43 @@ func TestADeposedStorePrunesNothing(t *testing.T) {
 		t.Fatalf("the leader's Prune = %d, %v; want the pod deleted", p, err)
 	}
 }
+
+func TestPendingCreateSurvivesTakeover(t *testing.T) {
+	u, _ := newSchema(t)
+	a, b := replica(t, u, "same-name"), replica(t, u, "same-name")
+	ctx := t.Context()
+	acquire(t, a, time.Minute)
+	for _, runtime := range []string{"pool", "other"} {
+		if err := a.SetCreate(ctx, "instance", runtime, "original", false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Take over while the first process still holds its old term locally.
+	awaitAcquire(t, b, time.Minute)
+	if err := b.SetCreate(ctx, "instance", "pool", "changed", false); err == nil {
+		t.Fatal("overwrote old key")
+	}
+	if err := b.SetCreate(ctx, "instance", "pool", "original", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, resolved := range []bool{false, true} {
+		if err := a.SetCreate(ctx, "instance", "pool", "original", resolved); !errors.Is(err, core.ErrDeposed) {
+			t.Fatal("old term changed reservation", err)
+		}
+	}
+	if err := b.SetCreate(ctx, "instance", "pool", "wrong", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.PendingCreates(ctx, "instance"); err != nil || len(got) != 2 || got["pool"] != "original" {
+		t.Fatal(got, err)
+	}
+	if got, err := b.PendingCreates(ctx, "different"); err != nil || len(got) != 0 {
+		t.Fatal(got, err)
+	}
+	if err := b.SetCreate(ctx, "instance", "pool", "original", true); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := b.PendingCreates(ctx, "instance"); err != nil || len(got) != 1 || got["other"] != "original" {
+		t.Fatal(got, err)
+	}
+}

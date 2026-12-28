@@ -343,6 +343,9 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	}
 	defer db.Close()
 	s.config.Store = db
+	if s.config.Remote != nil {
+		s.config.Remote.Journal = db
+	}
 	// Range and URL checks of the manager itself run here, before anything
 	// listens.
 	m, err := manager.New(s.config, log)
@@ -375,6 +378,7 @@ const defaultDrain = 5 * time.Second
 // recordStore is the dispatch record's database as the command line uses
 // it, with the leadership it holds.
 type recordStore interface {
+	sandbox.CreateJournal
 	core.Store
 	manager.Elector
 	PruneLoop(ctx context.Context)

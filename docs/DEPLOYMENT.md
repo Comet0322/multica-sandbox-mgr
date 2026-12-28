@@ -10,10 +10,11 @@ account belongs to, finds new ones by itself, and needs no workspace list
 
 ## Upgrading from v0.5.1
 
-The manager and pod image references advance to v0.6.0 with no schema
-change. Existing settings still select one backing. For multiple service
-runtimes, follow [Runtime pools](RUNTIME-POOLS.md) before enabling them,
-including the service prerequisites and the rollback sequence.
+The manager applies additive migration 00004 for outstanding sandbox
+creates. Existing settings still select one backing. Follow the controlled
+[manager upgrade and rollback](RUNTIME-POOLS.md#migration-and-rollback)
+even with one service runtime. Earlier leaders cannot recover a pending
+create. Pod-template mode does not use the new table.
 
 ## Upgrading from v0.5.0
 
@@ -23,11 +24,9 @@ that every replica serves the new runtime set. Older replicas lack
 `GET /v1/live-pods`, so the page can show the live count as unavailable
 during a mixed rollout. Template mode skips this step.
 
-Build both images at v0.6.0 as below, update the pod template and roll
-the manager Deployment. Keep the same settings, credentials, permissions
-and database. Check `/readyz` and the live counts on `/dispatch`. There
-is no migration. To roll back, restore the previous manager and pod image
-references before reverting the service.
+Build both images at v0.6.0 as below, update the pod template and follow
+the v0.5.1 upgrade instructions above. Check `/readyz` and the live counts
+on `/dispatch`. Complete manager rollback before reverting the service.
 
 ## One namespace: Multica, the manager and its pods
 
