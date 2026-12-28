@@ -62,7 +62,7 @@ type Resume struct {
 
 // Acquire tells the caller to acquire a ready pod and report it with
 // PodAcquired: a claim, or a task waiting for a pod, needs one.
-type Acquire struct{}
+type Acquire struct{ Runtime string }
 
 // Fail tells the caller to fail Task upstream with Reason.
 type Fail struct {

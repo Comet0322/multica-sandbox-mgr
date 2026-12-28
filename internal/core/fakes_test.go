@@ -247,7 +247,7 @@ func (p *fakePool) lose(id string) {
 	p.find(id).state = core.PodLost
 }
 
-func (p *fakePool) Acquire(context.Context) (string, error) {
+func (p *fakePool) Acquire(context.Context, string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for _, pd := range p.pods {
@@ -349,7 +349,7 @@ func (p *fakePool) Tenants(id string) []string {
 	return nil
 }
 
-func (p *fakePool) Want(n int) {
+func (p *fakePool) Want(_ string, n int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.wanted = n

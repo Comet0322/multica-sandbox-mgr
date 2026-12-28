@@ -105,8 +105,8 @@ func (c *Core) PodServes(pod, tenant string) {
 // A pod the pool no longer lends by the time it is recorded (a notification
 // for it arrived before the core knew it) is not recorded; that counts as an
 // acquisition, so the caller tries again.
-func (c *Core) acquire(ctx context.Context) bool {
-	id, err := c.pool.Acquire(ctx)
+func (c *Core) acquire(ctx context.Context, runtime string) bool {
+	id, err := c.pool.Acquire(ctx, runtime)
 	if err != nil {
 		if !errors.Is(err, ErrNoCapacity) {
 			c.log.Warn("acquire a pod from the pool", "error", err)
@@ -287,7 +287,8 @@ func (c *Core) heldOrderLocked() []string {
 // livePods counts the pods that run: every pod the pool knows but the lost
 // and the paused ones (a paused pod runs no pod), and those of them still
 // starting. The policy weighs the budget with them.
-func (c *Core) livePods() (live, starting int) {
+func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capacity) {
+	byRuntime = map[string]policy.Capacity{}
 	for _, p := range c.pool.Pods() {
 		switch p.State {
 		case PodLost, PodPaused:
@@ -296,8 +297,14 @@ func (c *Core) livePods() (live, starting int) {
 			starting++
 		}
 		live++
+		v := byRuntime[p.Runtime]
+		v.Live++
+		if p.State == PodStarting {
+			v.Starting++
+		}
+		byRuntime[p.Runtime] = v
 	}
-	return live, starting
+	return live, starting, byRuntime
 }
 
 // initiatorsOf lists the distinct initiators of the tasks the pod holds, sorted.

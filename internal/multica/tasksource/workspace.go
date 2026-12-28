@@ -91,8 +91,9 @@ type workspace struct {
 
 // kindSet is a workspace's runtimes of one kind.
 type kindSet struct {
-	kind policy.Kind
-	rt   *multica.Runtimes
+	runtime string
+	kind    policy.Kind
+	rt      *multica.Runtimes
 }
 
 // conn is the workspace's connection, for what concerns no runtime kind

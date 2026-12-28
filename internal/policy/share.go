@@ -141,7 +141,7 @@ type share struct {
 func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
 	starting := 0
 	for _, t := range p.startingFor {
-		if t == tenant {
+		if t.Tenant == tenant {
 			starting++
 		}
 	}

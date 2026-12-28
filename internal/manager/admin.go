@@ -38,8 +38,9 @@ func newAdminHandler(src adminSource) http.Handler {
 
 // PodInfo is one pod's entry in the inventory.
 type PodInfo struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Runtime string `json:"runtime,omitempty"`
+	ID      string `json:"id"`
+	Name    string `json:"name"`
 	// Phase is warm, starting, running, held, idle or failed.
 	Phase string `json:"phase"`
 	// Kind, WorkspaceID and Key are what a pod that served a task serves:
@@ -76,7 +77,17 @@ type PodFailure struct {
 }
 
 // Inventory is the manager's view of the pods. Name is display-only.
+type RuntimeInventory struct {
+	Runtime    string `json:"runtime"`
+	WarmTarget int    `json:"warm_target"`
+	Max        int    `json:"max_pods"`
+	Warm       int    `json:"warm"`
+	Live       int    `json:"live_pods"`
+	Starting   int    `json:"starting"`
+}
 type Inventory struct {
+	Pools []RuntimeInventory `json:"pools,omitempty"`
+
 	// MaxPods is the budget (SANDBOX_MAX_PODS).
 	MaxPods int `json:"max_pods"`
 	// The pods by phase.

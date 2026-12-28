@@ -141,7 +141,7 @@ func (p *Pool) settleLocked() {
 // What the core asks (core.Pool).
 
 // Acquire takes a free simulated pod.
-func (p *Pool) Acquire(context.Context) (string, error) {
+func (p *Pool) Acquire(context.Context, string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.settleLocked()
@@ -241,7 +241,7 @@ func (p *Pool) Wake(id string) {
 }
 
 // Want: the simulated pods are a fixed number.
-func (p *Pool) Want(int) {}
+func (p *Pool) Want(string, int) {}
 
 // Preferred: every simulated pod picks its task up at once.
 func (p *Pool) Preferred(string) bool { return true }

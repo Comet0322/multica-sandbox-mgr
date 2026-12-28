@@ -18,13 +18,13 @@ import (
 // claim among them, nil when there is none, and whether the policy asked for
 // a pod to be acquired. A task placed on a pod is announced to that pod.
 // Callers hold c.mu, and settle once they release it.
-func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire bool) {
+func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire *policy.Acquire) {
 	for _, d := range ds {
 		switch d := d.(type) {
 		case policy.Claim:
 			claim = &d
 		case policy.Acquire:
-			acquire = true
+			acquire = &d
 		case policy.ClaimClosed:
 			// A closed claim held nothing on the pool's side.
 		case policy.Place:
@@ -170,7 +170,14 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	c.mu.Lock()
 	c.healHeldLocked()
 	c.tickLocked()
-	c.pool.Want(c.policy.Wanted(c.servedLocked(claimable), c.cfg.Kinds))
+	groups := map[string][]policy.Kind{}
+	for _, k := range c.cfg.Kinds {
+		runtime := c.cfg.Routes[k].Runtime
+		groups[runtime] = append(groups[runtime], k)
+	}
+	for runtime, kinds := range groups {
+		c.pool.Want(runtime, c.policy.Wanted(c.servedLocked(claimable), kinds))
+	}
 	var holding []string
 	for _, pd := range c.held {
 		if len(pd.queue) > 0 {
@@ -234,24 +241,24 @@ func (c *Core) claimRound(ctx context.Context) {
 		return
 	}
 	var tried []policy.Target
-	noCapacity := false
+	exhausted := map[string]bool{}
 	for {
 		claimable := c.source.Claimable()
-		live, starting := c.livePods()
+		live, starting, capacity := c.livePods()
 		c.mu.Lock()
 		order := c.servedLocked(claimable)
 		claim, acquire := c.applyLocked(c.policy.RequestClaim(policy.ClaimRequest{
-			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: noCapacity,
+			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting,
 		}))
 		c.mu.Unlock()
 		c.settle(ctx)
 		if claim == nil {
-			if !acquire {
+			if acquire == nil {
 				return
 			}
-			if !c.acquire(ctx) {
-				noCapacity = true
+			if !c.acquire(ctx, acquire.Runtime) {
+				exhausted[acquire.Runtime] = true
 			}
 			continue
 		}

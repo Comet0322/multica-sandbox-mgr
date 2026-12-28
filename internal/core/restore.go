@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"fmt"
 
 	"sandbox-manager/internal/policy"
 )
@@ -27,10 +28,29 @@ func (c *Core) Restore(ctx context.Context) error {
 		return err
 	}
 	// Collect all placements in claim order before adopting their pods.
+	if len(c.cfg.Routes) > 0 {
+		for _, t := range rec.Tasks {
+			if t.State != TaskEnded && c.cfg.Routes[t.Kind].Runtime == "" {
+				return fmt.Errorf("drain task %s before removing daemon %q", t.ID, t.Kind)
+			}
+		}
+		for _, p := range rec.Pods {
+			if p.Phase != policy.PhaseWarm && c.cfg.Routes[p.Kind].Runtime == "" {
+				return fmt.Errorf("drain pod %s before removing daemon %q", p.ID, p.Kind)
+			}
+		}
+	}
 	running := map[string]bool{}
+	owners := map[string]string{}
 	for _, p := range rec.Pods {
 		if p.Phase == policy.PhaseRunning {
 			running[p.ID] = true
+			owners[p.ID] = c.cfg.Routes[p.Kind].Runtime
+		}
+	}
+	for _, t := range rec.Tasks {
+		if t.State != TaskEnded && running[t.PodID] && owners[t.PodID] != c.cfg.Routes[t.Kind].Runtime {
+			return fmt.Errorf("task %s and pod %s require different runtimes", t.ID, t.PodID)
 		}
 	}
 	onPod := map[string][]*TaskRow{}
@@ -66,7 +86,7 @@ func (c *Core) Restore(ctx context.Context) error {
 			c.savePodLocked(p)
 			continue
 		}
-		adopt = append(adopt, HeldPod{ID: p.ID, Tenant: p.Tenant, Paused: p.Phase.Paused()})
+		adopt = append(adopt, HeldPod{Runtime: c.cfg.Routes[p.Kind].Runtime, ID: p.ID, Tenant: p.Tenant, Paused: p.Phase.Paused()})
 		kept = append(kept, p)
 	}
 	c.mu.Unlock()

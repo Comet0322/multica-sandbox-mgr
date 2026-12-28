@@ -38,6 +38,9 @@ func (k *KubeService) LivePods(ctx context.Context) *LivePods {
 }
 
 func (r *RemoteService) LivePods(ctx context.Context) *LivePods {
+	return r.livePods(ctx, r.Pod)
+}
+func (r *RemoteService) livePods(ctx context.Context, lookup func(PodID) (PodInfo, bool)) *LivePods {
 	var response struct {
 		ObservedAt time.Time `json:"observedAt"`
 		Pods       []struct {
@@ -58,7 +61,7 @@ func (r *RemoteService) LivePods(ctx context.Context) *LivePods {
 			return nil
 		}
 		seenID[p.ID], seenUID[p.UID] = true, true
-		pd, ok := r.Pod(PodID(p.ID))
+		pd, ok := lookup(PodID(p.ID))
 		if !ok {
 			// The lifecycle key can serve other manager instances. An unknown
 			// sandbox in our own list means adoption has not caught up yet.

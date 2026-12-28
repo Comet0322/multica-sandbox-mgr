@@ -71,8 +71,9 @@ type Source interface {
 
 // Config configures a Pool.
 type Config struct {
-	Log *slog.Logger
-	Now func() time.Time
+	Routes map[policy.Kind]policy.Route
+	Log    *slog.Logger
+	Now    func() time.Time
 	// Service is the sandbox service the pods are reached through.
 	Service Service
 	// Client relays the pods' requests upstream.
@@ -134,8 +135,12 @@ func (n notifier) Lost(id sandbox.PodID, why string) { n.p.core.PodLost(string(i
 // What the core asks (core.Pool).
 
 // Acquire takes a ready pod that served no one from the sandbox service.
-func (p *Pool) Acquire(ctx context.Context) (string, error) {
-	id, err := p.svc.Create(ctx)
+func (p *Pool) Acquire(ctx context.Context, runtime string) (string, error) {
+	svc := p.svc
+	if f, ok := svc.(*sandbox.Fleet); ok {
+		svc = f.Member(runtime)
+	}
+	id, err := svc.Create(ctx)
 	if errors.Is(err, sandbox.ErrNoCapacity) {
 		return "", core.ErrNoCapacity
 	}
@@ -168,7 +173,7 @@ func (p *Pool) Resume(ctx context.Context, pod string) error {
 }
 
 func podInfo(sp sandbox.PodInfo) core.PodInfo {
-	return core.PodInfo{ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
+	return core.PodInfo{Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
 }
 
 // Pod reports one pod.
@@ -240,13 +245,19 @@ func (p *Pool) Tenants(pod string) []string {
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	ids := make([]sandbox.Held, 0, len(pods))
 	for _, pd := range pods {
-		ids = append(ids, sandbox.Held{ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
+		ids = append(ids, sandbox.Held{Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
 	}
 	return p.svc.Adopt(ctx, ids)
 }
 
 // Want passes on how many ready pods the work in sight could take.
-func (p *Pool) Want(n int) { p.svc.Want(n) }
+func (p *Pool) Want(runtime string, n int) {
+	if f, ok := p.svc.(*sandbox.Fleet); ok {
+		f.Member(runtime).Want(n)
+		return
+	}
+	p.svc.Want(n)
+}
 
 // Wake tells a pod over its wake socket that a task is placed on it.
 func (p *Pool) Wake(pod string) { p.api.WakePod(pod) }

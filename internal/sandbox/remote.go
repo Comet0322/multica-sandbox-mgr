@@ -31,6 +31,7 @@ const (
 
 // RemoteConfig configures a RemoteService.
 type RemoteConfig struct {
+	partitioned bool
 	// TaskSlots overrides the daemon capacity. Zero defaults to one.
 	TaskSlots int
 	// URL is the sandbox service's lifecycle API, http://host:port.
@@ -92,6 +93,7 @@ type RemoteService struct {
 	failures        []Failure
 	failureCounts   map[FailureKind]int
 	creating        int
+	deleting        map[PodID]bool
 }
 
 type remotePod struct {
@@ -168,7 +170,7 @@ func NewRemote(cfg RemoteConfig) (*RemoteService, error) {
 	if cfg.PollInterval <= 0 {
 		cfg.PollInterval = time.Second
 	}
-	return &RemoteService{cfg: cfg, log: cfg.Log, pods: map[PodID]*remotePod{}, tickets: map[string]PodID{},
+	return &RemoteService{cfg: cfg, log: cfg.Log, pods: map[PodID]*remotePod{}, deleting: map[PodID]bool{}, tickets: map[string]PodID{},
 		retries: map[string]Retry{}, operationErrors: map[string]int{}, failureCounts: map[FailureKind]int{}}, nil
 }
 
@@ -335,6 +337,9 @@ func (r *RemoteService) create(ctx context.Context) bool {
 	_, err := r.call(ctx, http.MethodPost, "/sandboxes", body, map[string]string{"Idempotency-Key": nonce}, &sb)
 	defer r.lock()()
 	r.creating--
+	if err == nil && r.cfg.partitioned && sb.Extensions["runtime"] != r.cfg.Runtime {
+		err = errors.New("create returned a different runtime")
+	}
 	if err == nil && sb.ID == "" {
 		err = errors.New("create returned no sandbox ID")
 	}
@@ -404,6 +409,11 @@ const (
 
 func (r *RemoteService) tick(ctx context.Context) {
 	r.mu.Lock()
+	// Only retire deletions already pending before this list started.
+	var checking []PodID
+	for id := range r.deleting {
+		checking = append(checking, id)
+	}
 	cooling := r.cfg.Now().Before(r.retries["list"].Until)
 	r.mu.Unlock()
 	if cooling {
@@ -424,10 +434,17 @@ func (r *RemoteService) tick(ctx context.Context) {
 	var todos []todo
 	unlock := r.lock()
 	delete(r.retries, "list")
+	for _, id := range checking {
+		if sb, ok := remote[string(id)]; !ok {
+			delete(r.deleting, id)
+		} else if sb.Status.State != remoteStopping {
+			todos = append(todos, todo{id, stepDrop, ""})
+		}
+	}
 	// A timed-out POST may already have committed. Reconcile even if demand fell.
 	if r.pendingNonce != "" {
 		for _, sb := range remote {
-			if sb.Metadata[remoteNonceKey] == r.pendingNonce {
+			if (!r.cfg.partitioned || sb.Extensions["runtime"] == r.cfg.Runtime) && sb.Metadata[remoteNonceKey] == r.pendingNonce {
 				r.createdLocked(sb, r.ticketFor(r.pendingNonce))
 				break
 			}
@@ -480,6 +497,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 		if now.Sub(pd.readyAt) < spareGrace {
 			continue
 		}
+		r.retireLocked(pd.id)
 		delete(r.pods, pd.id)
 		delete(r.tickets, pd.ticket)
 		ready--
@@ -488,7 +506,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 		r.log.Info("spare pod deleted", "pod", pd.id)
 	}
 	toCreate := 0
-	for ready+r.creating+toCreate < want && live+r.creating+toCreate < r.cfg.MaxPods {
+	for ready+r.creating+toCreate < want && live+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
 		toCreate++
 	}
 	switch {
@@ -640,6 +658,8 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			return stepLose, why
 		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
 			// Waits for the pause whose room it takes.
+		case state == remotePaused && r.cfg.partitioned && !r.resumeFitsLocked(pd):
+		// On adoption another live sandbox can still be giving way.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
 			pd.after = ""
 			if pd.askedAt.IsZero() {
@@ -659,10 +679,18 @@ func (r *RemoteService) startFailedLocked(now time.Time) {
 }
 
 func (r *RemoteService) loseLocked(pd *remotePod, why string, now time.Time) {
+	r.retireLocked(pd.id)
 	pd.state, pd.lostAt, pd.reason, pd.after = PodLost, now, why, ""
 	delete(r.tickets, pd.ticket)
 }
 
+// DELETE is asynchronous. In partitioned mode a disappearing sandbox
+// keeps its slot until a subsequent list confirms removal.
+func (r *RemoteService) retireLocked(id PodID) {
+	if r.cfg.partitioned {
+		r.deleting[id] = true
+	}
+}
 func (r *RemoteService) deleteRemote(ctx context.Context, id PodID) {
 	code, err := r.call(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(string(id)), nil, nil, nil)
 	if err != nil && code != http.StatusNotFound {
@@ -802,7 +830,9 @@ func (r *RemoteService) Create(ctx context.Context) (PodID, error) {
 		}
 	}
 	if pick == nil {
-		r.wantUntil = r.cfg.Now().Add(r.cfg.StartTimeout)
+		if !r.cfg.partitioned {
+			r.wantUntil = r.cfg.Now().Add(r.cfg.StartTimeout)
+		}
 		if r.problem != "" {
 			return "", fmt.Errorf("%w: %s", ErrNoCapacity, r.problem)
 		}
@@ -820,6 +850,9 @@ func (r *RemoteService) Delete(ctx context.Context, id PodID, label AuditLabel) 
 	if pd == nil || pd.state == PodLost {
 		unlock()
 		return nil
+	}
+	if pd.state != PodPaused {
+		r.retireLocked(id)
 	}
 	delete(r.pods, id)
 	delete(r.tickets, pd.ticket)
@@ -902,12 +935,38 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	return nil
 }
 
+// A create without a definitive response may already occupy the slot.
+// Only the same idempotency key may retry it until the next listing.
+func (r *RemoteService) reservedLocked() int {
+	n := r.creating + len(r.deleting)
+	if r.cfg.partitioned && r.pendingNonce != "" && r.creating == 0 {
+		n++
+	}
+	return n
+}
+
+// On recovery several paused sandboxes may be waiting for slots.
+// Admit their resumes in sequence, counting issued calls immediately.
+func (r *RemoteService) resumeFitsLocked(pd *remotePod) bool {
+	n := r.reservedLocked()
+	for _, o := range r.pods {
+		if o == pd || o.state == PodPaused || o.state == PodLost {
+			continue
+		}
+		if o.state == PodResuming && o.askedAt.IsZero() && o.seq > pd.seq {
+			continue
+		}
+		n++
+	}
+	return n < r.cfg.MaxPods
+}
+
 // roomLocked reports whether one more pod may run: the pods that run (all
 // but the lost and the paused) and the creates under way leave room in the
 // budget. Every pod start, create or resume, asks it under r.mu, so the
 // budget holds however the starts interleave. Callers hold r.mu.
 func (r *RemoteService) roomLocked() bool {
-	n := r.creating
+	n := r.reservedLocked()
 	for _, pd := range r.pods {
 		if pd.state != PodLost && pd.state != PodPaused {
 			n++
@@ -932,6 +991,11 @@ func (r *RemoteService) pausingFreeLocked() PodID {
 		}
 	}
 	if first == nil {
+		for id := range r.deleting {
+			if !taken[id] {
+				return id
+			}
+		}
 		return ""
 	}
 	return first.id
@@ -942,6 +1006,9 @@ func (r *RemoteService) pausingFreeLocked() PodID {
 // after all, the budget has room beside the waiting pod itself. Callers
 // hold r.mu.
 func (r *RemoteService) afterPausedLocked(pd *remotePod) bool {
+	if r.deleting[pd.after] {
+		return false
+	}
 	q := r.pods[pd.after]
 	if q == nil || q.state == PodPaused || q.state == PodLost {
 		return true
@@ -949,7 +1016,7 @@ func (r *RemoteService) afterPausedLocked(pd *remotePod) bool {
 	if q.state == PodPausing {
 		return false
 	}
-	n := r.creating
+	n := r.reservedLocked()
 	for _, o := range r.pods {
 		if o != pd && o.state != PodLost && o.state != PodPaused {
 			n++
@@ -972,6 +1039,15 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 	if err != nil {
 		return err
 	}
+	for id, sb := range remote {
+		if rt := sb.Extensions["runtime"]; rt != "" && rt != r.cfg.Runtime {
+			return fmt.Errorf("sandbox %s belongs to runtime %q; drain before switching", id, rt)
+		}
+	}
+	r.adopt(ctx, held, remote)
+	return nil
+}
+func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[string]remoteSandbox) {
 	want := map[PodID]Held{}
 	for _, h := range held {
 		want[h.ID] = h
@@ -989,6 +1065,9 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 		h, keep := want[PodID(id)]
 		nonce := sb.Metadata[remoteNonceKey]
 		if !keep || nonce == "" || sb.Status.State == remoteFailed || sb.Status.State == remoteStopping {
+			if sb.Status.State != remotePaused {
+				r.retireLocked(PodID(id))
+			}
 			drop = append(drop, PodID(id))
 			continue
 		}
@@ -1020,7 +1099,6 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 		r.deleteRemote(ctx, id)
 	}
 	r.log.Info("pods adopted", "held", len(ids)-len(drop), "deleted", len(drop))
-	return nil
 }
 
 // Pod reports one pod.

@@ -241,6 +241,20 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		fail("SANDBOX_RUNTIMES: %v", err)
 	}
 	s.config.Runtimes = kinds
+	if raw := getenv("SANDBOX_POOLS"); raw != "" {
+		if getenv("SANDBOX_SERVICE_URL") == "" {
+			fail("SANDBOX_POOLS requires SANDBOX_SERVICE_URL")
+		}
+		for _, key := range []string{"SANDBOX_RUNTIMES", "SANDBOX_SERVICE_RUNTIME", "SANDBOX_WARM_PODS", "SANDBOX_MAX_PODS", "SANDBOX_MANAGER_NAME", "SANDBOX_MANAGER_DEVICE_NAME", "SANDBOX_MANAGER_CLEAN_NAME", "SANDBOX_MANAGER_CLEAN_DEVICE_NAME"} {
+			if getenv(key) != "" {
+				fail("SANDBOX_POOLS replaces %s", key)
+			}
+		}
+		s.config.Pools, err = manager.ParsePools(raw)
+		if err != nil {
+			fail("SANDBOX_POOLS: %v", err)
+		}
+	}
 	// The overrides file is read on every sync, so an edited file applies
 	// without a restart; its problems are reported, never fatal.
 	if path := getenv("SANDBOX_WORKSPACE_OVERRIDES_FILE"); path != "" {
