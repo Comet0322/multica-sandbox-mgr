@@ -25,6 +25,39 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-29
+
+### Added
+
+- One manager can register multiple daemon identities on separate
+  sandbox-service runtimes. Each runtime has its own warm target, live
+  budget, registration source, model cache and issue ownership. Workspace
+  quotas and fair sharing still span the manager.
+- The inventory adds per-runtime counts in `pools` and identifies each
+  pod's runtime. The dispatch grid continues to use physical Pod UIDs.
+
+### Pins, Migration, Compatibility
+
+- Multica v0.11.0, fork `security/v0.11.0` at
+  `738d386698ca0378053a27135e663dfb07de3a54`. Go 1.26.10,
+  toolchain go1.27.5, both builds on `golang:1.27.5-alpine`.
+- No database migration from v0.5.1. The existing kind columns hold
+  daemon IDs. Keep the incumbent `pool` and `clean` identifiers.
+- Candidate checks on local kind used the stock v0.11.0 backend and
+  fake-agent pods. Under `/tmp/mr-evidence/`, template scenarios
+  `20261228T165126Z-scenarios` and dual-runtime takeover
+  `20261228T164954Z-pools` ran on `8895d8d`. Remote scenarios
+  `20261228T165452Z-scenarios` ran on `34bf735` with the local
+  `sandbox-service:dev` image `27d541d93e54`. That image returns
+  HTTP 501 for live Pods. Use sandbox service v0.6.0 for the live grid.
+
+### Deploying
+
+- Roll out v0.6.0 with legacy settings first. Existing configurations and
+  daemon identities still work. To enable `SANDBOX_POOLS`, configure the
+  service templates and allowlist, then switch all replicas together.
+  Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).
+
 ## [v0.5.1] - 2026-12-22
 
 ### Fixed
@@ -555,7 +588,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.6.0...HEAD
+[v0.6.0]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.1...v0.6.0
 [v0.5.1]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.0...v0.5.1
 [v0.4.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...v0.4.0
 [v0.3.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...v0.3.0
