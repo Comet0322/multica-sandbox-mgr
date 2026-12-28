@@ -176,10 +176,12 @@ stop_manager
 # (every 30 seconds), which leaves time to kill the manager before it does.
 start_manager SANDBOX_POOL_WAKE_INTERVAL=0
 q=$(new_issue "restart before start" "$fast")
+# A claimed task can be starting while still waiting for placement.
+# Kill only once dispatch identifies the pod this scenario must restore.
 placed=""
 for _ in $(seq 120); do
 	id=$(tasks "$q" | jq -rs '.[0].id // empty')
-	if [ -n "$id" ] && [ "$(task_state "$id")" = starting ]; then
+	if [ -n "$id" ] && dispatch | jq -e --arg t "$id" 'any(.workspaces[].tasks[]?; .id == $t and .state == "starting" and (.pod_id // "") != "")' >/dev/null; then
 		placed=$id
 		crash_manager
 		break
