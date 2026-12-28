@@ -190,8 +190,18 @@ func TestPendingCreatePrecedesResume(t *testing.T) {
 		}
 
 		j := &testJournal{pending: map[string]string{"multica": "previous:1"}}
-		r := newRemote(t, f.URL, nil)
-		r.cfg.MaxPods, r.cfg.WarmPods, r.cfg.Journal = 1, 0, j
+		var deleting atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if req.Method == http.MethodDelete {
+				deleting.Store(true)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			f.Config.Handler.ServeHTTP(w, req)
+		}))
+		defer srv.Close()
+		r := newRemote(t, srv.URL, nil)
+		r.cfg.MaxPods, r.cfg.WarmPods, r.cfg.Journal = 1, 1, j
 		if err := r.Adopt(ctx, []Held{{ID: id, Paused: paused}}); err != nil {
 			t.Fatal(err)
 		}
@@ -202,5 +212,52 @@ func TestPendingCreatePrecedesResume(t *testing.T) {
 		if len(j.pending) != 0 || runningSandboxes(f) != 1 || f.Sandboxes()[0].State != "Paused" {
 			t.Fatal("reservation lost or replay starved")
 		}
+		spare := PodID(f.Sandboxes()[1].ID)
+		r.Registered(spare)
+		if paused {
+			if got, err := r.Create(ctx); err != nil || got != spare {
+				t.Fatal("snapshot without a placement blocked the spare", got, err)
+			}
+			continue
+		}
+		if _, err := r.Create(ctx); !errors.Is(err, ErrNoCapacity) {
+			t.Fatal("new claim took the restored placement's slot", err)
+		}
+		r.tick(ctx)
+		r.tick(ctx)
+		if !deleting.Load() || f.Sandboxes()[0].State != "Paused" || runningSandboxes(f) != 1 {
+			t.Fatal("did not wait for confirmed deletion", f.Sandboxes())
+		}
+		f.SetState(string(spare), "Terminated", "")
+		r.tick(ctx)
+		r.tick(ctx)
+		if got, ok := r.Pod(id); !ok || got.State != PodHeld || runningSandboxes(f) != 1 || f.Creates() != 2 {
+			t.Fatal("restored placement starved", got, f.Sandboxes())
+		}
+	}
+}
+
+func TestRestoredResumeCountsAnotherPlacementStillPausing(t *testing.T) {
+	ctx := t.Context()
+	f := sandboxtest.New(t)
+	old := newRemote(t, f.URL, nil)
+	old.cfg.WarmPods, old.cfg.MaxPods = 2, 2
+	old.tick(ctx)
+	first, second := f.Sandboxes()[0].ID, f.Sandboxes()[1].ID
+	f.SetState(first, "Paused", "")
+	f.SetState(second, "Pausing", "")
+	r := newRemote(t, f.URL, nil)
+	r.cfg.MaxPods = 1
+	if err := r.Adopt(ctx, []Held{{ID: PodID(first)}, {ID: PodID(second)}}); err != nil {
+		t.Fatal(err)
+	}
+	r.tick(ctx)
+	if f.Sandboxes()[0].State != "Paused" {
+		t.Fatal("admitted before the other placement finished pausing")
+	}
+	f.SetState(second, "Paused", "")
+	r.tick(ctx)
+	if f.Sandboxes()[0].State != "Running" || runningSandboxes(f) != 1 {
+		t.Fatal("expected one resume in placement order", f.Sandboxes())
 	}
 }

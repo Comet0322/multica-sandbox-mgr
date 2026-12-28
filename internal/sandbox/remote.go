@@ -622,11 +622,11 @@ func (r *RemoteService) tick(ctx context.Context) {
 			}
 			continue
 		}
-		sb, ok := remote[string(pd.id)]
+		_, ok := remote[string(pd.id)]
 		if !ok && pd.state == PodStarting && now.Sub(pd.createdAt) < 5*time.Second {
 			continue // a create the list may not show yet
 		}
-		st, why := r.followLocked(pd, sb, ok, now)
+		st, why := r.followLocked(pd, remote, now)
 		if st != stepNone {
 			todos = append(todos, todo{pd.id, st, why})
 		}
@@ -657,11 +657,11 @@ func (r *RemoteService) tick(ctx context.Context) {
 	}
 	// Let the spares a burst left go, newest first, once free a while.
 	sort.Slice(free, func(i, j int) bool { return free[i].readyAt.After(free[j].readyAt) })
+	yield := r.sparesToYieldLocked()
 	for _, pd := range free {
-		if ready <= want {
-			break
-		}
-		if now.Sub(pd.readyAt) < spareGrace {
+		if yield > 0 {
+			yield--
+		} else if ready <= want || now.Sub(pd.readyAt) < spareGrace {
 			continue
 		}
 		r.retireLocked(pd.id)
@@ -719,9 +719,9 @@ func (r *RemoteService) tick(ctx context.Context) {
 	}
 }
 
-// followLocked brings a pod's state in line with its sandbox as listed (ok
-// false: not listed) and says what is left to do. Callers hold r.mu.
-func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, now time.Time) (step, string) {
+// followLocked reconciles a pod with the listing. Callers hold r.mu.
+func (r *RemoteService) followLocked(pd *remotePod, remote map[string]remoteSandbox, now time.Time) (step, string) {
+	sb, ok := remote[string(pd.id)]
 	state := sb.Status.State
 	if ok {
 		pd.gen = max(pd.gen, sb.generation())
@@ -831,7 +831,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			return stepLose, why
 		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
 			// Waits for the pause whose room it takes.
-		case state == remotePaused && !r.resumeFitsLocked(pd):
+		case state == remotePaused && !r.resumeFitsLocked(pd, remote):
 		// On adoption another live sandbox can still be giving way.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
 			pd.after = ""
@@ -991,16 +991,41 @@ func (r *RemoteService) Want(n int) {
 	r.wanted = max(n, 0)
 }
 
+// A restored placement can be waiting behind a replayed create, even
+// at warm == max. Give it priority over both the warm target and new
+// claims between registration and the next poll. Ignore slots already
+// being released here, but charge them in resumeFitsLocked until confirmed.
+func (r *RemoteService) sparesToYieldLocked() int {
+	live, waiting := 0, 0
+	for _, pd := range r.pods {
+		switch pd.state {
+		case PodLost, PodPaused, PodPausing:
+			continue
+		case PodResuming:
+			if pd.askedAt.IsZero() {
+				waiting++
+			}
+		}
+		live++
+	}
+	return min(waiting, max(0, live-r.cfg.MaxPods))
+}
+
 // Create acquires a ready pod no one holds; ErrNoCapacity with none.
 func (r *RemoteService) Create(ctx context.Context) (PodID, error) {
 	defer r.lock()()
 	var pick *remotePod
+	free := 0
 	for _, pd := range r.pods {
-		if pd.state == PodFree && (pick == nil || pd.readyAt.Before(pick.readyAt) || pd.readyAt.Equal(pick.readyAt) && pd.seq < pick.seq) {
+		if pd.state != PodFree {
+			continue
+		}
+		free++
+		if pick == nil || pd.readyAt.Before(pick.readyAt) || pd.readyAt.Equal(pick.readyAt) && pd.seq < pick.seq {
 			pick = pd
 		}
 	}
-	if pick == nil {
+	if free <= r.sparesToYieldLocked() {
 		if !r.cfg.partitioned {
 			r.wantUntil = r.cfg.Now().Add(r.cfg.StartTimeout)
 		}
@@ -1131,13 +1156,14 @@ func (r *RemoteService) reservedLocked() int {
 
 // On recovery several paused sandboxes may be waiting for slots.
 // Admit their resumes in sequence, counting issued calls immediately.
-func (r *RemoteService) resumeFitsLocked(pd *remotePod) bool {
+func (r *RemoteService) resumeFitsLocked(pd *remotePod, remote map[string]remoteSandbox) bool {
 	n := r.reservedLocked()
 	for _, o := range r.pods {
 		if o == pd || o.state == PodPaused || o.state == PodLost {
 			continue
 		}
-		if o.state == PodResuming && o.askedAt.IsZero() && o.seq > pd.seq {
+		// A later placement may still have a live pod finishing its pause.
+		if o.state == PodResuming && o.askedAt.IsZero() && o.seq > pd.seq && remote[string(o.id)].Status.State == remotePaused {
 			continue
 		}
 		n++
