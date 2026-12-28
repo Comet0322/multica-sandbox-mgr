@@ -47,6 +47,10 @@ func TestRegistrationAndLearnedModelsStayOnTheirRuntime(t *testing.T) {
 			t.Fatalf("pod %s: %s %v", pod, resp["runtimes"], err)
 		}
 	}
+	// The fake claim lacks a runtime ID. The daemon must never get it.
+	if task, err := s.Claim(ctx, wsA, a.Kind, "a"); err == nil || task != nil {
+		t.Fatal("accepted an unscoped claim")
+	}
 	s.ModelsReported("rt-mgr", multica.StaticModelReport([]string{"only-a"}))
 	s.HeartbeatOnce(ctx)
 	if !slices.Equal(pods.models, []string{"rt-mgr-clean ask"}) {

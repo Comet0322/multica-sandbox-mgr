@@ -17,6 +17,7 @@ type Fleet struct {
 func NewFleet() *Fleet {
 	return &Fleet{members: map[string]*RemoteService{}}
 }
+
 func (f *Fleet) Add(cfg RemoteConfig) error {
 	cfg.partitioned = true
 	r, err := NewRemote(cfg)
@@ -29,13 +30,16 @@ func (f *Fleet) Add(cfg RemoteConfig) error {
 	f.members[cfg.Runtime] = r
 	return nil
 }
+
 func (f *Fleet) Run(ctx context.Context) {
 	for _, r := range f.members {
 		go r.Run(ctx)
 	}
 	<-ctx.Done()
 }
+
 func (f *Fleet) Member(runtime string) *RemoteService { return f.members[runtime] }
+
 func (f *Fleet) owner(id PodID) *RemoteService {
 	for _, r := range f.members {
 		if _, ok := r.Pod(id); ok {
@@ -44,6 +48,7 @@ func (f *Fleet) owner(id PodID) *RemoteService {
 	}
 	return nil
 }
+
 func (f *Fleet) Pod(id PodID) (PodInfo, bool) {
 	for _, r := range f.members {
 		if p, ok := r.Pod(id); ok {
@@ -53,6 +58,7 @@ func (f *Fleet) Pod(id PodID) (PodInfo, bool) {
 	}
 	return PodInfo{}, false
 }
+
 func (f *Fleet) Authenticate(ticket string) (PodID, bool) {
 	for _, r := range f.members {
 		if id, ok := r.Authenticate(ticket); ok {
@@ -61,37 +67,45 @@ func (f *Fleet) Authenticate(ticket string) (PodID, bool) {
 	}
 	return "", false
 }
+
 func (f *Fleet) Registered(id PodID) {
 	if r := f.owner(id); r != nil {
 		r.Registered(id)
 	}
 }
+
 func (f *Fleet) Delete(ctx context.Context, id PodID, label AuditLabel) error {
 	if r := f.owner(id); r != nil {
 		return r.Delete(ctx, id, label)
 	}
 	return nil
 }
+
 func (f *Fleet) MarkTask(ctx context.Context, id PodID, task string) error {
 	if r := f.owner(id); r != nil {
 		return r.MarkTask(ctx, id, task)
 	}
 	return fmt.Errorf("unknown sandbox %s", id)
 }
+
 func (f *Fleet) Pause(ctx context.Context, id PodID) error {
 	if r := f.owner(id); r != nil {
 		return r.Pause(ctx, id)
 	}
 	return fmt.Errorf("unknown sandbox %s", id)
 }
+
 func (f *Fleet) Resume(ctx context.Context, id PodID) error {
 	if r := f.owner(id); r != nil {
 		return r.Resume(ctx, id)
 	}
 	return fmt.Errorf("unknown sandbox %s", id)
 }
+
 func (f *Fleet) Create(context.Context) (PodID, error) { return "", ErrNoCapacity }
-func (f *Fleet) Want(int)                              {}
+
+func (f *Fleet) Want(int) {}
+
 func (f *Fleet) Inventory() Inventory {
 	inv := Inventory{FailureCounts: map[FailureKind]int{}}
 	var problems []string
@@ -115,6 +129,7 @@ func (f *Fleet) Inventory() Inventory {
 	sort.Slice(inv.Pods, func(i, j int) bool { return inv.Pods[i].CreatedAt.Before(inv.Pods[j].CreatedAt) })
 	return inv
 }
+
 func (f *Fleet) Operations() (map[string]int, map[string]Retry) {
 	counts, retries := map[string]int{}, map[string]Retry{}
 	for _, r := range f.members {
@@ -130,6 +145,7 @@ func (f *Fleet) Operations() (map[string]int, map[string]Retry) {
 	}
 	return counts, retries
 }
+
 func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
 	all, err := f.list(ctx)
 	if err != nil {
@@ -156,4 +172,5 @@ func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
 	}
 	return nil
 }
+
 func (f *Fleet) LivePods(ctx context.Context) *LivePods { return f.livePods(ctx, f.Pod) }

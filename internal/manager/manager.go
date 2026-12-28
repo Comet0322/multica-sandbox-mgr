@@ -104,7 +104,8 @@ type Config struct {
 	// instead of creating them itself. Its TicketKey, Notify, Audit, Log and
 	// Now are the manager's.
 	Remote *sandbox.RemoteConfig
-	Pools  []RuntimePool
+	// Pools replaces the legacy registrations and budget in service mode.
+	Pools []RuntimePool
 	// TicketKey derives the pod tokens of Remote's pods (a key of its own,
 	// derived from the payload key).
 	TicketKey []byte

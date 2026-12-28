@@ -297,8 +297,8 @@ func (s *Source) reload(ctx context.Context, workspaces []WorkspaceConfig) (Relo
 			if set.Kind == policy.KindPool && wc.RuntimeName != "" {
 				name = wc.RuntimeName
 			}
-			ws.sets = append(ws.sets, kindSet{kind: set.Kind, runtime: set.Runtime, rt: s.up.Runtimes(multica.RuntimesConfig{
-				Catalog: set.Runtime, WorkspaceID: wc.WorkspaceID, Name: name, DeviceName: set.DeviceName, DaemonIDSuffix: DaemonIDSuffix(set.Kind),
+			ws.sets = append(ws.sets, kindSet{kind: set.Kind, rt: s.up.Runtimes(multica.RuntimesConfig{
+				Backing: set.Runtime, WorkspaceID: wc.WorkspaceID, Name: name, DeviceName: set.DeviceName, DaemonIDSuffix: DaemonIDSuffix(set.Kind),
 				Providers: s.cfg.Providers, Visibility: s.cfg.RuntimeVisibility, Log: s.log, Now: s.now,
 			})})
 		}
@@ -423,6 +423,9 @@ func (s *Source) Claim(ctx context.Context, tenant string, kind policy.Kind, pod
 		s.log.Error("claimed task has no ID; it will be reclaimed by the server", "workspace_id", tenant)
 		return nil, nil
 	}
+	if rt.ServiceRuntime() != "" && !slices.Contains(ids, claimed.RuntimeID) {
+		return nil, fmt.Errorf("claim returned task %s for an unrequested runtime", claimed.ID)
+	}
 	owner := strings.ToLower(claimed.WorkspaceID)
 	return &core.Task{Task: claimed.PolicyTask(owner, kind), Email: claimed.Email(), Payload: claimed.Raw}, nil
 }
@@ -521,8 +524,9 @@ func (s *Source) catalogKey(rt *multica.Runtimes, provider string) string {
 	if provider == "" {
 		return ""
 	}
-	return rt.CatalogScope() + "\x00" + provider
+	return rt.ServiceRuntime() + "\x00" + provider
 }
+
 func (s *Source) answerModels(ctx context.Context, rt *multica.Runtimes, runtimeID, requestID string) {
 	provider := rt.Provider(runtimeID)
 	if report, ok := s.cfg.Models[provider]; ok {
@@ -554,7 +558,11 @@ func (s *Source) ModelsReported(runtimeID string, report []byte) {
 	if ws == nil {
 		return
 	}
-	if provider := ws.owning(runtimeID).Provider(runtimeID); s.models.Remember(s.catalogKey(ws.owning(runtimeID), provider), report) {
+	rt := ws.owning(runtimeID)
+	if rt == nil {
+		return
+	}
+	if provider := rt.Provider(runtimeID); s.models.Remember(s.catalogKey(rt, provider), report) {
 		s.log.Info("model list kept for the provider's runtimes", "provider", provider, "runtime_id", runtimeID)
 	}
 }
@@ -616,7 +624,7 @@ func (s *Source) Register(ctx context.Context, podID string, req multica.Registr
 		runtime = pods.Runtime(podID)
 	}
 	for _, set := range ws.sets {
-		if set.runtime != runtime {
+		if set.rt.ServiceRuntime() != runtime {
 			continue
 		}
 		registration, err := set.rt.Register(ctx, req.Raw, req.Headers)

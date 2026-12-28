@@ -102,6 +102,7 @@ const (
 )
 
 // Config configures a Policy.
+// Route binds a persisted registration to a shared physical budget.
 type Route struct {
 	Runtime string
 	Max     int

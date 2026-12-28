@@ -83,17 +83,18 @@ type RemoteService struct {
 	wantUntil time.Time
 	// wanted is how many ready pods the caller's work in sight wants
 	// (Want), beyond which free pods are spares.
-	wanted          int
-	problem         string
-	retries         map[string]Retry
-	pendingNonce    string
-	ramp            int
-	operationErrors map[string]int
-	prunedTotal     int
-	failures        []Failure
-	failureCounts   map[FailureKind]int
-	creating        int
-	deleting        map[PodID]bool
+	wanted            int
+	problem           string
+	retries           map[string]Retry
+	pendingNonce      string
+	createUnconfirmed bool
+	ramp              int
+	operationErrors   map[string]int
+	prunedTotal       int
+	failures          []Failure
+	failureCounts     map[FailureKind]int
+	creating          int
+	deleting          map[PodID]bool
 }
 
 type remotePod struct {
@@ -174,7 +175,8 @@ func NewRemote(cfg RemoteConfig) (*RemoteService, error) {
 		retries: map[string]Retry{}, operationErrors: map[string]int{}, failureCounts: map[FailureKind]int{}}, nil
 }
 
-func (r *RemoteService) MaxPods() int                { return r.cfg.MaxPods }
+func (r *RemoteService) MaxPods() int { return r.cfg.MaxPods }
+
 func (r *RemoteService) StartTimeout() time.Duration { return r.cfg.StartTimeout }
 
 func (r *RemoteService) ticketFor(nonce string) string {
@@ -344,6 +346,7 @@ func (r *RemoteService) create(ctx context.Context) bool {
 		err = errors.New("create returned no sandbox ID")
 	}
 	if err != nil {
+		r.createUnconfirmed = r.cfg.partitioned
 		r.failedLocked("create", err)
 		return false
 	}
@@ -353,6 +356,7 @@ func (r *RemoteService) create(ctx context.Context) bool {
 
 func (r *RemoteService) createdLocked(sb remoteSandbox, ticket string) {
 	delete(r.retries, "create")
+	r.createUnconfirmed = false
 	r.pendingNonce = ""
 	r.seq++
 	id := PodID(sb.ID)
@@ -434,6 +438,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 	var todos []todo
 	unlock := r.lock()
 	delete(r.retries, "list")
+	r.createUnconfirmed = false
 	for _, id := range checking {
 		if sb, ok := remote[string(id)]; !ok {
 			delete(r.deleting, id)
@@ -691,6 +696,7 @@ func (r *RemoteService) retireLocked(id PodID) {
 		r.deleting[id] = true
 	}
 }
+
 func (r *RemoteService) deleteRemote(ctx context.Context, id PodID) {
 	code, err := r.call(ctx, http.MethodDelete, "/sandboxes/"+url.PathEscape(string(id)), nil, nil, nil)
 	if err != nil && code != http.StatusNotFound {
@@ -939,7 +945,7 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 // Only the same idempotency key may retry it until the next listing.
 func (r *RemoteService) reservedLocked() int {
 	n := r.creating + len(r.deleting)
-	if r.cfg.partitioned && r.pendingNonce != "" && r.creating == 0 {
+	if r.createUnconfirmed {
 		n++
 	}
 	return n
@@ -1047,6 +1053,7 @@ func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
 	r.adopt(ctx, held, remote)
 	return nil
 }
+
 func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[string]remoteSandbox) {
 	want := map[PodID]Held{}
 	for _, h := range held {

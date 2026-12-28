@@ -40,7 +40,7 @@ type Runtimes struct {
 
 // RuntimesConfig configures one workspace's Runtimes.
 type RuntimesConfig struct {
-	Catalog     string
+	Backing     string
 	WorkspaceID string
 	// Name is the machine name members see in the workspace's runtime list.
 	Name string
@@ -83,8 +83,8 @@ func (c *Client) Runtimes(cfg RuntimesConfig) *Runtimes {
 }
 
 // daemonID is the daemon_id these runtimes are registered and claimed under.
-func (r *Runtimes) CatalogScope() string { return r.cfg.Catalog }
-func (r *Runtimes) daemonID() string     { return r.client.KnownIdentity() + r.cfg.DaemonIDSuffix }
+func (r *Runtimes) ServiceRuntime() string { return r.cfg.Backing }
+func (r *Runtimes) daemonID() string       { return r.client.KnownIdentity() + r.cfg.DaemonIDSuffix }
 
 // legacyID is the daemon_id these runtimes were registered under before,
 // empty when none.
