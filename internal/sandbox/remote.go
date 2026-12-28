@@ -83,18 +83,17 @@ type RemoteService struct {
 	wantUntil time.Time
 	// wanted is how many ready pods the caller's work in sight wants
 	// (Want), beyond which free pods are spares.
-	wanted            int
-	problem           string
-	retries           map[string]Retry
-	pendingNonce      string
-	createUnconfirmed bool
-	ramp              int
-	operationErrors   map[string]int
-	prunedTotal       int
-	failures          []Failure
-	failureCounts     map[FailureKind]int
-	creating          int
-	deleting          map[PodID]bool
+	wanted          int
+	problem         string
+	retries         map[string]Retry
+	pendingNonce    string
+	ramp            int
+	operationErrors map[string]int
+	prunedTotal     int
+	failures        []Failure
+	failureCounts   map[FailureKind]int
+	creating        int
+	deleting        map[PodID]bool
 }
 
 type remotePod struct {
@@ -298,12 +297,28 @@ func (r *RemoteService) call(ctx context.Context, method, path string, body any,
 
 // list returns this manager's sandboxes that have not ended.
 func (r *RemoteService) list(ctx context.Context) (map[string]remoteSandbox, error) {
+	// The service paginates by offset, so inserts and removals can move
+	// rows across a page boundary while we walk it.
+	for range 3 {
+		rows, err := r.listPages(ctx)
+		if !errors.Is(err, errPagesChanged) {
+			return rows, err
+		}
+	}
+	return nil, errPagesChanged
+}
+
+var errPagesChanged = errors.New("sandbox list changed during pagination")
+
+func (r *RemoteService) listPages(ctx context.Context) (map[string]remoteSandbox, error) {
+	var total *int
 	filter := url.QueryEscape(url.Values{remoteInstanceKey: {r.cfg.Instance}}.Encode())
 	out := map[string]remoteSandbox{}
 	for page := 1; ; page++ {
 		var resp struct {
 			Items      []remoteSandbox `json:"items"`
 			Pagination struct {
+				TotalItems  *int `json:"totalItems"`
 				HasNextPage bool `json:"hasNextPage"`
 			} `json:"pagination"`
 		}
@@ -313,13 +328,77 @@ func (r *RemoteService) list(ctx context.Context) (map[string]remoteSandbox, err
 		if resp.Items == nil {
 			return nil, errors.New("missing sandbox list")
 		}
+		if n := resp.Pagination.TotalItems; n != nil {
+			if total != nil && *n != *total {
+				return nil, errPagesChanged
+			}
+			total = n
+		}
+		if len(resp.Items) == 0 && resp.Pagination.HasNextPage {
+			return nil, errPagesChanged
+		}
 		for _, sb := range resp.Items {
+			if _, dup := out[sb.ID]; dup || sb.ID == "" {
+				return nil, errPagesChanged
+			}
 			out[sb.ID] = sb
 		}
 		if !resp.Pagination.HasNextPage {
+			if total != nil && len(out) != *total {
+				return nil, errPagesChanged
+			}
 			return out, nil
 		}
 	}
+}
+
+// Even stable totals cannot exclude a simultaneous insert and removal.
+// Only a client-scoped GET returning 404 establishes that a known ID is
+// gone. GET has no metadata filter, so verify ownership before using it.
+func (r *RemoteService) reconcileList(ctx context.Context, known map[PodID]string, memberOnly bool) (map[string]remoteSandbox, error) {
+	rows, err := r.list(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for id, runtime := range known {
+		sb, listed := rows[string(id)]
+		if !listed {
+			code, err := r.call(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(string(id)), nil, nil, &sb)
+			if code == http.StatusNotFound {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			rows[string(id)] = sb
+		}
+		if sb.ID != string(id) || (runtime != "" && sb.Extensions["runtime"] != runtime && (r.cfg.partitioned || sb.Extensions["runtime"] != "")) {
+			return nil, fmt.Errorf("sandbox %s does not match recorded route %s", id, runtime)
+		}
+	}
+	for id, sb := range rows {
+		if memberOnly && !r.owns(sb) {
+			delete(rows, id)
+			continue
+		}
+		if sb.Metadata[remoteInstanceKey] != r.cfg.Instance || sb.Status.State == "" || sb.Metadata[remoteNonceKey] == "" {
+			return nil, fmt.Errorf("sandbox %s lacks matching instance, nonce or status", id)
+		}
+	}
+	return rows, nil
+}
+
+func (r *RemoteService) listHeld(ctx context.Context, held []Held) (map[string]remoteSandbox, error) {
+	known := make(map[PodID]string, len(held))
+	for _, h := range held {
+		known[h.ID] = h.Runtime
+	}
+	return r.reconcileList(ctx, known, false)
+}
+
+func (r *RemoteService) owns(sb remoteSandbox) bool {
+	rt := sb.Extensions["runtime"]
+	return rt == r.cfg.Runtime || (!r.cfg.partitioned && rt == "")
 }
 
 func (r *RemoteService) create(ctx context.Context) bool {
@@ -339,14 +418,13 @@ func (r *RemoteService) create(ctx context.Context) bool {
 	_, err := r.call(ctx, http.MethodPost, "/sandboxes", body, map[string]string{"Idempotency-Key": nonce}, &sb)
 	defer r.lock()()
 	r.creating--
-	if err == nil && r.cfg.partitioned && sb.Extensions["runtime"] != r.cfg.Runtime {
-		err = errors.New("create returned a different runtime")
+	if err == nil && r.cfg.partitioned && (!r.owns(sb) || sb.Metadata[remoteInstanceKey] != r.cfg.Instance || sb.Metadata[remoteNonceKey] != nonce) {
+		err = errors.New("create returned a different sandbox identity")
 	}
 	if err == nil && sb.ID == "" {
 		err = errors.New("create returned no sandbox ID")
 	}
 	if err != nil {
-		r.createUnconfirmed = r.cfg.partitioned
 		r.failedLocked("create", err)
 		return false
 	}
@@ -356,7 +434,6 @@ func (r *RemoteService) create(ctx context.Context) bool {
 
 func (r *RemoteService) createdLocked(sb remoteSandbox, ticket string) {
 	delete(r.retries, "create")
-	r.createUnconfirmed = false
 	r.pendingNonce = ""
 	r.seq++
 	id := PodID(sb.ID)
@@ -414,16 +491,23 @@ const (
 func (r *RemoteService) tick(ctx context.Context) {
 	r.mu.Lock()
 	// Only retire deletions already pending before this list started.
+	known := make(map[PodID]string)
+	for id, pd := range r.pods {
+		if pd.state != PodLost {
+			known[id] = r.cfg.Runtime
+		}
+	}
 	var checking []PodID
 	for id := range r.deleting {
 		checking = append(checking, id)
+		known[id] = r.cfg.Runtime
 	}
 	cooling := r.cfg.Now().Before(r.retries["list"].Until)
 	r.mu.Unlock()
 	if cooling {
 		return
 	}
-	remote, err := r.list(ctx)
+	remote, err := r.reconcileList(ctx, known, true)
 	if err != nil {
 		defer r.lock()()
 		r.failedLocked("list", err)
@@ -438,7 +522,6 @@ func (r *RemoteService) tick(ctx context.Context) {
 	var todos []todo
 	unlock := r.lock()
 	delete(r.retries, "list")
-	r.createUnconfirmed = false
 	for _, id := range checking {
 		if sb, ok := remote[string(id)]; !ok {
 			delete(r.deleting, id)
@@ -449,10 +532,25 @@ func (r *RemoteService) tick(ctx context.Context) {
 	// A timed-out POST may already have committed. Reconcile even if demand fell.
 	if r.pendingNonce != "" {
 		for _, sb := range remote {
-			if (!r.cfg.partitioned || sb.Extensions["runtime"] == r.cfg.Runtime) && sb.Metadata[remoteNonceKey] == r.pendingNonce {
+			if sb.Metadata[remoteNonceKey] == r.pendingNonce {
 				r.createdLocked(sb, r.ticketFor(r.pendingNonce))
 				break
 			}
+		}
+	}
+	// A previous leader's unheld create can become visible after Adopt.
+	// Retire it like an adoption spare, before deciding on resumes or
+	// replacements. Never offer an unknown sandbox to a task.
+	for key, sb := range remote {
+		id := PodID(key)
+		if pd := r.pods[id]; r.deleting[id] || (pd != nil && pd.state != PodLost) {
+			continue
+		}
+		if sb.Status.State != remotePaused {
+			r.retireLocked(id)
+		}
+		if sb.Status.State != remoteStopping {
+			todos = append(todos, todo{id, stepDrop, ""})
 		}
 	}
 	for _, pd := range r.pods {
@@ -513,6 +611,11 @@ func (r *RemoteService) tick(ctx context.Context) {
 	toCreate := 0
 	for ready+r.creating+toCreate < want && live+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
 		toCreate++
+	}
+	// The first POST replays the outstanding key, even if demand fell.
+	// Its reservation transfers to creating under this lock.
+	if r.pendingNonce != "" && live+len(r.deleting) < r.cfg.MaxPods {
+		toCreate = max(1, toCreate)
 	}
 	switch {
 	case now.Before(r.retries["create"].Until) || now.Before(r.startRetry.Until):
@@ -663,7 +766,7 @@ func (r *RemoteService) followLocked(pd *remotePod, sb remoteSandbox, ok bool, n
 			return stepLose, why
 		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
 			// Waits for the pause whose room it takes.
-		case state == remotePaused && r.cfg.partitioned && !r.resumeFitsLocked(pd):
+		case state == remotePaused && !r.resumeFitsLocked(pd):
 		// On adoption another live sandbox can still be giving way.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
 			pd.after = ""
@@ -689,12 +792,9 @@ func (r *RemoteService) loseLocked(pd *remotePod, why string, now time.Time) {
 	delete(r.tickets, pd.ticket)
 }
 
-// DELETE is asynchronous. In partitioned mode a disappearing sandbox
-// keeps its slot until a subsequent list confirms removal.
+// DELETE is asynchronous. A retiring sandbox keeps its slot until GET confirms removal.
 func (r *RemoteService) retireLocked(id PodID) {
-	if r.cfg.partitioned {
-		r.deleting[id] = true
-	}
+	r.deleting[id] = true
 }
 
 func (r *RemoteService) deleteRemote(ctx context.Context, id PodID) {
@@ -870,6 +970,15 @@ func (r *RemoteService) Delete(ctx context.Context, id PodID, label AuditLabel) 
 			Initiator: label.Initiator, PodID: string(id), PodName: string(id)})
 	}
 	r.deleteRemote(ctx, id)
+	// Legacy callers may resume another sandbox immediately after Delete.
+	// Preserve that fast path only when the service confirms completion.
+	if !r.cfg.partitioned {
+		code, _ := r.call(ctx, http.MethodGet, "/sandboxes/"+url.PathEscape(string(id)), nil, nil, nil)
+		if code == http.StatusNotFound {
+			defer r.lock()()
+			delete(r.deleting, id)
+		}
+	}
 	return nil
 }
 
@@ -913,6 +1022,10 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	}
 	pausing := pd.state == PodPausing
 	var after PodID
+	if _, stale := r.retries["list"]; stale {
+		unlock()
+		return ErrNoRoom
+	}
 	if !pausing && !r.roomLocked() {
 		if after = r.pausingFreeLocked(); after == "" {
 			unlock()
@@ -942,10 +1055,10 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 }
 
 // A create without a definitive response may already occupy the slot.
-// Only the same idempotency key may retry it until the next listing.
+// Count it once, whether in backoff or in the batch being posted.
 func (r *RemoteService) reservedLocked() int {
 	n := r.creating + len(r.deleting)
-	if r.createUnconfirmed {
+	if r.pendingNonce != "" && r.creating == 0 {
 		n++
 	}
 	return n
@@ -1041,7 +1154,7 @@ func (r *RemoteService) MarkTask(ctx context.Context, id PodID, task string) err
 // wanted (the listings bring it there), and deletes the rest of this
 // manager's.
 func (r *RemoteService) Adopt(ctx context.Context, held []Held) error {
-	remote, err := r.list(ctx)
+	remote, err := r.listHeld(ctx, held)
 	if err != nil {
 		return err
 	}

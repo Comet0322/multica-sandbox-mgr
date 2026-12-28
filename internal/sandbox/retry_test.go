@@ -16,6 +16,10 @@ func TestCreateRetryKeepsIdentityAndLimitsRecovery(t *testing.T) {
 	var payloads, keys []string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" {
+			if r.URL.Path != "/v1/sandboxes" {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
 			fmt.Fprint(w, `{"items":[]}`)
 			return
 		}

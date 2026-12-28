@@ -43,13 +43,14 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   toolchain go1.27.5, both builds on `golang:1.27.5-alpine`.
 - No database migration from v0.5.1. The existing kind columns hold
   daemon IDs. Keep the incumbent `pool` and `clean` identifiers.
-- Candidate checks on local kind used the stock v0.11.0 backend and
-  fake-agent pods. Under `/tmp/mr-evidence/`, template scenarios
-  `20261228T165126Z-scenarios` and dual-runtime takeover
-  `20261228T164954Z-pools` ran on `8895d8d`. Remote scenarios
-  `20261228T165452Z-scenarios` ran on `34bf735` with the local
-  `sandbox-service:dev` image `27d541d93e54`. That image returns
-  HTTP 501 for live Pods. Use sandbox service v0.6.0 for the live grid.
+- Candidate verification on local kind uses the stock v0.11.0 backend,
+  fake-agent pods and local `sandbox-service:dev` image `27d541d93e54`.
+  Under `/tmp/mr-fix/v0.6.0/`, see `template/` and `remote/` for both
+  scenario suites, `pools/` for legacy takeover and `dual-ha/` and
+  `legacy-ha/` for failover. Each timestamped run records the exact
+  candidate commit in `head`, its result in `exit-code` and cleanup in
+  `leftovers`. The local image returns HTTP 501 for live Pods. Use
+  sandbox service v0.6.0 for the live grid.
 
 ### Deploying
 

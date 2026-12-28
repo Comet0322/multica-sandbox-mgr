@@ -147,7 +147,7 @@ func (f *Fleet) Operations() (map[string]int, map[string]Retry) {
 }
 
 func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
-	all, err := f.list(ctx)
+	all, err := f.listHeld(ctx, held)
 	if err != nil {
 		return err
 	}
@@ -161,11 +161,6 @@ func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
 			groups[runtime] = map[string]remoteSandbox{}
 		}
 		groups[runtime][id] = sb
-	}
-	for _, h := range held {
-		if sb, ok := all[string(h.ID)]; ok && h.Runtime != "" && sb.Extensions["runtime"] != h.Runtime {
-			return fmt.Errorf("sandbox %s does not match recorded route %s", h.ID, h.Runtime)
-		}
 	}
 	for runtime, r := range f.members {
 		r.adopt(ctx, held, groups[runtime])
