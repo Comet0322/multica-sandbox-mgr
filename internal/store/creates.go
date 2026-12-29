@@ -61,3 +61,6 @@ func (s *Store) SetCreate(ctx context.Context, instance, runtime, intent string,
 		return nil
 	})
 }
+
+// LeaderTerm supplies the term acquired by this replica for the service barrier.
+func (s *Store) LeaderTerm() int64 { return s.term.Load() }

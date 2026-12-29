@@ -279,6 +279,10 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 			fail("SANDBOX_WARM_PODS must be at least 1: the manager learns each workspace's runtimes from a pod's daemon")
 		}
 	}
+	fencing := getenv("SANDBOX_SERVICE_FENCING")
+	if fencing != "" && (fencing != "required" || getenv("SANDBOX_SERVICE_URL") == "") {
+		fail("SANDBOX_SERVICE_FENCING must be required with SANDBOX_SERVICE_URL or left unset")
+	}
 	if url := getenv("SANDBOX_SERVICE_URL"); url != "" {
 		// Pods come from the sandbox service: each pod is a sandbox there,
 		// of a runtime that starts the daemon when bound, with the pod token
@@ -291,7 +295,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		if runtime == "" {
 			runtime = "multica"
 		}
-		s.config.Remote = &sandbox.RemoteConfig{URL: strings.TrimRight(url, "/"), ServiceTicket: key, Runtime: runtime,
+		s.config.Remote = &sandbox.RemoteConfig{Fenced: fencing == "required" || len(s.config.Pools) > 0, URL: strings.TrimRight(url, "/"), ServiceTicket: key, Runtime: runtime,
 			Instance: getenv("SANDBOX_SERVICE_INSTANCE"), MaxPods: whole("SANDBOX_MAX_PODS"), WarmPods: warm,
 			StartTimeout: duration("SANDBOX_POD_START_TIMEOUT")}
 	} else if getenv("SANDBOX_POD_TEMPLATE") == "" {
@@ -345,6 +349,7 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	s.config.Store = db
 	if s.config.Remote != nil {
 		s.config.Remote.Journal = db
+		s.config.Remote.LeaderTerm = db.LeaderTerm
 	}
 	// Range and URL checks of the manager itself run here, before anything
 	// listens.
@@ -379,6 +384,7 @@ const defaultDrain = 5 * time.Second
 // it, with the leadership it holds.
 type recordStore interface {
 	sandbox.CreateJournal
+	LeaderTerm() int64
 	core.Store
 	manager.Elector
 	PruneLoop(ctx context.Context)

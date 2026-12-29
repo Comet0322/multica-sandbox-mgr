@@ -279,7 +279,7 @@ token stay in Multica. The manager log stays in `E2E_STATE`.
 
 ## Multiple service runtimes
 
-With the same remote settings as the scenarios above, run
+Use a dedicated v0.8.0 service client with `lifecycle_scope_key: sandbox-manager/instance` and the local kind manager database. The harness reads the test leader term for fenced cleanup. For the singleton scenarios against that client export `SANDBOX_SERVICE_FENCING=required`. For the dual check run
 `.claude/skills/verify-sandbox-manager/scripts/e2e.sh pools`. Both
 `multica` and `multica-locked` must be allowed for the client and reach
 the host manager on port 8796. This check adopts a running legacy task,

@@ -175,6 +175,10 @@ stop_manager
 # Without the wake socket a pod takes a task placed on it at its next poll
 # (every 30 seconds), which leaves time to kill the manager before it does.
 start_manager SANDBOX_POOL_WAKE_INTERVAL=0
+# Let a registered daemon finish its first claim poll before placement.
+# Otherwise it can pick up the task before we observe the assigned pod.
+has_warm() { inventory | jq -e 'any(.pods[]?; .phase == "warm")' >/dev/null; }
+wait_for "a registered warm pod" 60 has_warm
 q=$(new_issue "restart before start" "$fast")
 # A claimed task can be starting while still waiting for placement.
 # Kill only once dispatch identifies the pod this scenario must restore.

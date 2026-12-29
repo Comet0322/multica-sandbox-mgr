@@ -3,6 +3,7 @@
 set -euo pipefail
 . "$(dirname "$0")/lib.sh"
 [ -n "$remote" ] || fail "pools requires E2E_SANDBOX_SERVICE_URL"
+export SANDBOX_SERVICE_FENCING=required
 preflight
 trap teardown EXIT
 trap 'exit 130' INT TERM

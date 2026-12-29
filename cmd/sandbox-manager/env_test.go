@@ -339,3 +339,5 @@ func TestIssueConcurrency(t *testing.T) {
 		}
 	}
 }
+
+func (nopStore) LeaderTerm() int64 { return 1 }

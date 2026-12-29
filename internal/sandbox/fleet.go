@@ -147,6 +147,12 @@ func (f *Fleet) Operations() (map[string]int, map[string]Retry) {
 }
 
 func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
+	if err := f.barrier(ctx); err != nil {
+		return err
+	}
+	for _, member := range f.members {
+		member.term = f.term
+	}
 	if err := f.restoreCreates(ctx, f.members); err != nil {
 		return err
 	}

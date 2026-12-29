@@ -391,6 +391,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		rc.TicketKey = cfg.TicketKey
 		rc.Notify, rc.Audit, rc.Log, rc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
 		if len(cfg.Pools) > 0 {
+			rc.Fenced = true
 			fleet := sandbox.NewFleet()
 			for _, p := range cfg.Pools {
 				rc.Runtime, rc.WarmPods, rc.MaxPods = p.Runtime, p.Warm, p.Max

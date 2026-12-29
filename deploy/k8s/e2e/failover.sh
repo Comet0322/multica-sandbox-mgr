@@ -42,6 +42,7 @@ proxy=""
 pool_args=()
 if [ "${E2E_DUAL_RUNTIME:-}" = 1 ]; then
 	[ -n "$remote" ] || fail "dual runtime failover needs the sandbox service"
+	export SANDBOX_SERVICE_FENCING=required
 	pool_args=(SANDBOX_MANAGER_NAME= SANDBOX_RUNTIMES= SANDBOX_SERVICE_RUNTIME= SANDBOX_WARM_PODS= SANDBOX_MAX_PODS=
 		'SANDBOX_POOLS=[{"runtime":"multica","warm":1,"max":2,"daemons":[{"id":"pool","name":"Standard","reuse":"pool"}]},{"runtime":"multica-locked","warm":1,"max":2,"daemons":[{"id":"clean","name":"Locked","reuse":"clean"}]}]')
 fi

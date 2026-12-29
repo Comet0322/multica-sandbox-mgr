@@ -56,7 +56,8 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Stop older replicas and settle outstanding service requests before
   starting v0.6.0 with legacy settings. Existing configurations and
   daemon identities still work. To enable `SANDBOX_POOLS`, configure the
-  service templates and allowlist, then switch all replicas together.
+  service v0.8.0 templates, allowlist and lifecycle scope key first.
+  Wait for all service and gateway replicas, then switch all managers together.
   Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).
 
 ## [v0.5.1] - 2026-12-22

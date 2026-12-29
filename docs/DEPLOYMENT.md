@@ -291,6 +291,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
+| `SANDBOX_SERVICE_FENCING` | unset | Set `required` to fence a single backing. Explicit pools always require service v0.8.0 with a fenced client. |
 | `SANDBOX_POOLS` | unset | JSON array of sandbox-service runtimes with warm and maximum counts and daemon registrations. See [Runtime pools](RUNTIME-POOLS.md) for the settings it replaces. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |
 | `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` | `1` | Positive integer. Limits simultaneous task leases for one issue in one workspace. Extra tasks wait on that sandbox. |
