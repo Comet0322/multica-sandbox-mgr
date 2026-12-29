@@ -270,11 +270,13 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			if !take {
 				continue
 			}
-			if d := p.roomFor(tg, req); d != nil {
-				return append(ds, d)
-			}
+			// A full pool can still have a free pod. Try it before
+			// retiring a tenant's idle pod for this work.
 			if !req.NoCapacity {
 				return append(ds, Acquire{Runtime: runtime})
+			}
+			if d := p.roomFor(tg, req); d != nil {
+				return append(ds, d)
 			}
 			continue
 		}
@@ -329,12 +331,7 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	// together, without letting another tenant's backlog justify a second
 	// retirement for work already covered.
 	total, need := p.wanted(req.Tenants, req.Kinds, tg.Tenant)
-	if req.Starting >= total || need == 0 {
-		return nil
-	}
-	// Ready replacements leave Starting before PodAcquired clears their
-	// debits. Try Acquire first, then retry if the pool is empty.
-	if assigned >= need && (!req.NoCapacity || req.Starting >= need) {
+	if req.Starting >= total || min(assigned, req.Starting) >= need {
 		return nil
 	}
 	var linger *podState

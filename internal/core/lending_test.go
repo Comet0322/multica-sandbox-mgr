@@ -82,3 +82,20 @@ func TestReturningLenderTakesReplacementReadyDuringClaimRound(t *testing.T) {
 		t.Fatalf("replacement missed, retirements: %v", backs)
 	}
 }
+
+func TestReturningLenderUsesFreePodBeforeRetiringIdle(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 2}, tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))
+	r.pool.add("x", "A", "D")
+	r.source.add("A", "a", "alice", 0)
+	r.dispatch()
+	if r.next("x") != "a" {
+		t.Fatal("borrower did not start")
+	}
+	r.core.TaskEnded("x", "a", "done")
+	r.pool.add("free", "A", "D")
+	r.source.add("D", "d", "dan", 0)
+	r.dispatch()
+	if _, backs := r.pool.snapshot(); len(backs) != 0 || r.next("free") != "d" || r.phase("x") != policy.PhaseIdle {
+		t.Fatalf("free pod missed, retirements: %v", backs)
+	}
+}
