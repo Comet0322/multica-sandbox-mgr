@@ -143,13 +143,7 @@ func (p *Policy) claimSent(tg Target) {
 	if l == nil {
 		return
 	}
-	n := 0
-	for _, r := range p.inFlight {
-		if r.target == tg {
-			n++
-		}
-	}
-	if n > len(l.queued) {
+	if p.claimsFor(tg) > len(l.queued) {
 		l.probed = true
 	}
 }
@@ -313,14 +307,33 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 // pod paused is the one whose linger ends first. The pod that
 // starts in its room counts for the tenant. Nil when nothing is to go.
 func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
-	starting := 0
+	starting, assigned := 0, 0
 	for _, t := range p.startingFor {
+		if t == tg {
+			assigned++
+		}
 		if p.same(t.Kind, tg.Kind) {
 			starting++
 		}
 	}
 	if !p.full(req, tg.Kind) || req.Starting > starting || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
 		return nil
+	}
+	// Wanted covers the whole runtime. A different tenant's backlog
+	// must not cause another retirement for a task already covered.
+	if assigned > 0 {
+		need := 0
+		if l := p.pending[tg]; l != nil {
+			need = max(len(l.queued)-p.claimsFor(tg), 0)
+		}
+		for _, ts := range p.waiting {
+			if ts.Tenant == tg.Tenant && ts.Kind == tg.Kind {
+				need++
+			}
+		}
+		if min(assigned, req.Starting) >= need {
+			return nil
+		}
 	}
 	var linger *podState
 	for _, pd := range p.sortedPods() {
@@ -403,13 +416,17 @@ func (p *Policy) probing(tg Target) bool {
 	if l == nil {
 		return false
 	}
+	return len(l.queued) <= p.claimsFor(tg)
+}
+
+func (p *Policy) claimsFor(tg Target) int {
 	inFlight := 0
 	for _, r := range p.inFlight {
 		if r.target == tg {
 			inFlight++
 		}
 	}
-	return len(l.queued) <= inFlight
+	return inFlight
 }
 
 // ClaimReturned records a claim's outcome: the task it returned, nil when it

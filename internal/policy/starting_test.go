@@ -105,3 +105,85 @@ func TestAPodStartingCountsForTheTenantItsRoomWasMadeFor(t *testing.T) {
 		},
 	})
 }
+
+func TestReturningLenderDoesNotRetireTwiceForOneTask(t *testing.T) {
+	for _, dual := range []bool{false, true} {
+		cfg := policy.Config{MaxPods: 3}
+		req := policy.ClaimRequest{Tenants: []string{"d", "a", "b"}, Kinds: []policy.Kind{policy.KindPool}, LivePods: 3, NoCapacity: true}
+		if dual {
+			cfg.MaxPods++
+			cfg.Routes = map[policy.Kind]policy.Route{policy.KindPool: {Runtime: "cpu", Max: 3}, "gpu": {Runtime: "gpu", Max: 1}}
+			cfg.Runtime = func(id string) string {
+				if id == "gpu" {
+					return "gpu"
+				}
+				return "cpu"
+			}
+			req.LivePods++
+			req.Kinds = append(req.Kinds, "gpu")
+			req.Capacity = map[string]policy.Capacity{"cpu": {Live: 3}, "gpu": {Live: 1}}
+			req.Exhausted = map[string]bool{"cpu": true, "gpu": true}
+		}
+		p, err := policy.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, id := range req.Tenants {
+			s := policy.TenantSettings{}
+			if id == "a" {
+				s.Weight = 3
+			}
+			if id == "d" {
+				s.Guarantee, s.LendingLimit = 2, 2
+			}
+			if err := p.SetTenant(id, s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if dual {
+			p.PodRestored("gpu", policy.PodInfo{Phase: policy.PhaseRunning, Kind: "gpu", Tenant: "b", Task: "g"})
+		}
+		for _, id := range []string{"1", "2", "3"} {
+			p.PodRestored(id, policy.PodInfo{Phase: policy.PhaseRunning, Kind: policy.KindPool, Tenant: "a", Task: id})
+		}
+		p.PendingChanged("d", policy.KindPool, []policy.Pending{queued("d1", 0, 0)})
+		p.PendingChanged("b", policy.KindPool, []policy.Pending{queued("b1", 0, 0)})
+		p.TaskEnded("1", "done")
+		if ds := p.RequestClaim(req); len(ds) != 1 {
+			t.Fatalf("first release: %v", ds)
+		} else if d, ok := ds[0].(policy.Delete); !ok || d.Pod != "1" {
+			t.Fatalf("first release: %v", ds)
+		}
+		req.Starting = 1
+		if dual {
+			req.Capacity["cpu"] = policy.Capacity{Live: 3, Starting: 1}
+		}
+		p.TaskEnded("2", "done")
+		p.PendingChanged("a", policy.KindPool, []policy.Pending{queued("a4", 0, 0)})
+		if ds := p.RequestClaim(req); len(ds) != 0 {
+			t.Errorf("dual=%t: duplicate retirement: %v", dual, ds)
+		}
+		p.PodAcquired("warm", req.Tenants...)
+		req.Starting = 0
+		if dual {
+			req.Capacity["cpu"] = policy.Capacity{Live: 3}
+		}
+		ds := p.RequestClaim(req)
+		if len(ds) != 1 {
+			t.Fatalf("replacement: %v", ds)
+		}
+		if c, ok := ds[0].(policy.Claim); !ok || c.Tenant != "d" || c.Pod != "warm" {
+			t.Errorf("replacement: %v", ds)
+		}
+		// While d's claim is in flight, a can borrow again. Its next
+		// weighted share is 2/3, below b's 1 (2 with the GPU task).
+		ds = p.RequestClaim(req)
+		if len(ds) != 1 {
+			t.Errorf("dual=%t: weighted grant: %v", dual, ds)
+			continue
+		}
+		if c, ok := ds[0].(policy.Claim); !ok || c.Tenant != "a" || c.Pod != "2" {
+			t.Errorf("dual=%t: weighted grant: %v", dual, ds)
+		}
+	}
+}
