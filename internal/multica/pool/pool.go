@@ -339,7 +339,7 @@ func (b backend) RestoredSkillWorkspace(podID, taskID, runtimeID string) (string
 		return "", false
 	}
 	t, err := multica.ParseClaimed(task.Payload)
-	if err != nil || t.ID != taskID || t.RuntimeID != runtimeID || strings.ToLower(t.WorkspaceID) != task.Tenant {
+	if err != nil || t.ID != taskID || t.RuntimeID != runtimeID || t.Key() != task.Key || strings.ToLower(t.WorkspaceID) != task.Tenant {
 		return "", false
 	}
 	ws, ok := p.source.Served(task.Tenant)

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -56,6 +57,15 @@ func (w *serviceWorld) manager(warm, maxPods int, opts ...func(*manager.Config))
 	return h
 }
 
+// Routing tests only need the fenced API paths. Term and journal semantics
+// are exercised separately by the remote and store tests.
+type routingJournal struct{}
+
+func (routingJournal) PendingCreates(context.Context, string) (map[string]string, error) {
+	return nil, nil
+}
+func (routingJournal) SetCreate(context.Context, string, string, string, bool) error { return nil }
+
 // startManager starts a manager with cfg on the sandbox service f, which
 // keeps warm pods within maxPods: it takes over the pods a previous one left,
 // finds its workspaces with serve, then runs its pod side. Its stop ends it.
@@ -67,6 +77,20 @@ func startManager(t *testing.T, f *sandboxtest.Service, cfg manager.Config, warm
 		// Tests move the clock by hours; a pod that has not called in yet
 		// must not time out meanwhile.
 		StartTimeout: 1000 * time.Hour,
+	}
+	if len(cfg.Pools) > 0 {
+		proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/fenced/barrier" {
+				w.WriteHeader(204)
+				return
+			}
+			r.URL.Path = strings.Replace(r.URL.Path, "/fenced", "", 1)
+			f.Config.Handler.ServeHTTP(w, r)
+		}))
+		t.Cleanup(proxy.Close)
+		cfg.Remote.URL = proxy.URL
+		cfg.Remote.Journal = routingJournal{}
+		cfg.Remote.LeaderTerm = func() int64 { return 1 }
 	}
 	cfg.TicketKey = harnessTicketKey
 	logs, audit := &syncBuffer{}, &syncBuffer{}

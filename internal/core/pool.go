@@ -27,8 +27,7 @@ func (c *Core) RestoredHandoff(podID, taskID string, generation int) (Task, bool
 		l.pod == nil || c.held[podID] != l.pod || generation <= 0 || generation != l.HandedGeneration {
 		return Task{}, false
 	}
-	p, ok := c.policy.Pod(podID)
-	if !ok || p.Phase != policy.PhaseRunning || p.Tenant != l.Tenant || p.Kind != l.Kind {
+	if !c.policy.OwnsHandoff(podID, l.Task.Task) {
 		return Task{}, false
 	}
 	return l.Task, true

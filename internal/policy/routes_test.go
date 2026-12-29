@@ -55,3 +55,37 @@ func TestRoutesSeparateIssueOwnersAndShareQuota(t *testing.T) {
 		t.Fatal("B displaced A's lingering pod")
 	}
 }
+
+func TestHandoffRequiresTheSharedIssueOwner(t *testing.T) {
+	p, err := policy.New(policy.Config{
+		SharedKey: func(key string) bool { return key == "issue" },
+		Runtime:   func(string) string { return "a" },
+		Routes:    map[policy.Kind]policy.Route{"clean": {Runtime: "a", Clean: true, Max: 2}, "pool": {Runtime: "a", Max: 2}, "other": {Runtime: "b", Max: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.PodRestored("owner", policy.PodInfo{Phase: policy.PhaseRunning, Kind: "clean", Tenant: "ws", Key: "issue", Task: "t"})
+	task := policy.Task{ID: "t", Tenant: "ws", Kind: "pool", Key: "issue"}
+	if !p.OwnsHandoff("owner", task) {
+		t.Fatal("pool follow-up lost its clean owner")
+	}
+	for _, other := range []policy.Task{
+		{Tenant: "ws", Kind: "other", Key: "issue"},
+		{Tenant: "ws", Kind: "pool", Key: "wrong"},
+		{Tenant: "other", Kind: "pool", Key: "issue"},
+	} {
+		if p.OwnsHandoff("owner", other) {
+			t.Fatalf("accepted %+v", other)
+		}
+	}
+	p.PodRestored("later", policy.PodInfo{Phase: policy.PhaseRunning, Kind: "pool", Tenant: "ws", Key: "issue", Task: "another"})
+	if p.OwnsHandoff("later", task) {
+		t.Fatal("later pod displaced the owner")
+	}
+	p.PodRestored("private", policy.PodInfo{Phase: policy.PhaseRunning, Kind: "clean", Tenant: "ws", Key: "chat", Task: "private"})
+	task.Key = "chat"
+	if p.OwnsHandoff("private", task) {
+		t.Fatal("shared a private key across daemons")
+	}
+}

@@ -792,6 +792,19 @@ func (p *Policy) sharedPod(tenant string, kind Kind, key string) *podState {
 	return owner
 }
 
+// OwnsHandoff checks a restored placement against the same issue owner that
+// placeFor would use. A clean owner keeps its kind across a pool follow-up.
+func (p *Policy) OwnsHandoff(pod string, task Task) bool {
+	pd := p.pods[pod]
+	if pd == nil || pd.phase != PhaseRunning {
+		return false
+	}
+	if p.shared(task.Key) {
+		return p.sharedPod(task.Tenant, task.Kind, task.Key) == pd
+	}
+	return pd.tenant == task.Tenant && pd.key == task.Key && pd.kind == task.Kind
+}
+
 // RestoreSibling attaches another durable placement to a restored pod.
 func (p *Policy) RestoreSibling(pod string, t Task, started bool) {
 	pd := p.pods[pod]

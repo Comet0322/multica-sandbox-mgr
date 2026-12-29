@@ -343,6 +343,10 @@ func TestRestoredSkillResolutionRequiresOriginalBinding(t *testing.T) {
 		"older manager":       func(row *core.TaskRow) { row.HandedGeneration = 0 },
 		"another incarnation": func(row *core.TaskRow) { row.HandedGeneration++ },
 		"another tenant":      func(row *core.TaskRow) { row.Tenant = "other" },
+		"another issue":       func(row *core.TaskRow) { row.Key = "issue:other" },
+		"payload issue": func(row *core.TaskRow) {
+			row.Payload = []byte(strings.ReplaceAll(string(row.Payload), "first", "other"))
+		},
 		"payload workspace": func(row *core.TaskRow) {
 			row.Payload = []byte(strings.Replace(string(row.Payload), harnessWorkspaceID, "other", 1))
 		},
