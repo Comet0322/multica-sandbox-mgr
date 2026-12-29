@@ -99,3 +99,59 @@ func TestReturningLenderUsesFreePodBeforeRetiringIdle(t *testing.T) {
 		t.Fatalf("free pod missed, retirements: %v", backs)
 	}
 }
+
+type cleanOnlyFreePod struct{ *fakePool }
+
+func (p cleanOnlyFreePod) CanClaim(id, tenant string, kind policy.Kind) bool {
+	return (id != "g" || kind == policy.KindClean) && p.fakePool.CanClaim(id, tenant, kind)
+}
+
+func TestReturningLenderNeedsCompatibleCapacity(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		late, cleanOnly bool
+	}{
+		{"other tenant only", false, false}, {"registration arrives during replacement", true, false}, {"other kind only", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, core.Config{MaxPods: 2}, tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))
+			r.pool.add("x", "A", "D")
+			r.source.add("A", "a", "alice", 0)
+			r.dispatch()
+			if r.next("x") != "a" {
+				t.Fatal("borrower did not start")
+			}
+			r.core.TaskEnded("x", "a", "done")
+			if tc.cleanOnly {
+				r.pool.add("g", "A", "D")
+				r.core.Connect(r.source, cleanOnlyFreePod{r.pool})
+			} else {
+				r.pool.add("g", "A")
+			}
+			r.source.add("D", "d", "dan", 0)
+			r.dispatch()
+			if _, backs := r.pool.snapshot(); len(backs) != 1 || r.phase("g") != policy.PhaseWarm {
+				t.Fatalf("incompatible free pod blocked return: %v", backs)
+			}
+			if tc.late {
+				r.pool.mu.Lock()
+				r.pool.find("g").tenants = append(r.pool.find("g").tenants, "D")
+				r.pool.mu.Unlock()
+				r.core.PodServes("g", "D")
+			} else {
+				r.pool.ready("x")
+			}
+			r.dispatch()
+			want := "x"
+			if tc.late {
+				want = "g"
+			}
+			if got := r.next(want); got != "d" {
+				t.Fatalf("on %s got %q", want, got)
+			}
+			if _, backs := r.pool.snapshot(); len(backs) != 1 {
+				t.Fatalf("unexpected retirements: %v", backs)
+			}
+		})
+	}
+}

@@ -331,7 +331,10 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	// together, without letting another tenant's backlog justify a second
 	// retirement for work already covered.
 	total, need := p.wanted(req.Tenants, req.Kinds, tg.Tenant)
-	if req.Starting >= total || min(assigned, req.Starting) >= need {
+	// We only reach makeRoom after the compatible warm and idle lookups
+	// failed. Warm pods registered for other work reduce the pool's
+	// total, but cannot cover this tenant's outstanding need.
+	if req.Starting >= max(total, need) || min(assigned, req.Starting) >= need {
 		return nil
 	}
 	var linger *podState
