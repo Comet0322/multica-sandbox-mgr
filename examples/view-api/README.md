@@ -9,11 +9,12 @@ go test -race -count=1 ./...
 VIEW_TASKS="$(cat fixture.json)" go run .
 ```
 
-In another terminal try Alice's grant.
+In another terminal in this directory, use `jq` to read Alice’s grant.
 
 ```sh
+grant=$(jq -er '.[] | select(.subject == "alice") | .token' fixture.json)
 curl -i http://127.0.0.1:8080/v1/authorize \
-  -H 'Authorization: Bearer demo-alpha' \
+  -H "Authorization: Bearer $grant" \
   -H 'Content-Type: application/json' -d '{"server_id":"docs"}'
 ```
 
