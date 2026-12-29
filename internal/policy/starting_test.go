@@ -163,12 +163,23 @@ func TestReturningLenderDoesNotRetireTwiceForOneTask(t *testing.T) {
 		if ds := p.RequestClaim(req); len(ds) != 0 {
 			t.Errorf("dual=%t: duplicate retirement: %v", dual, ds)
 		}
-		p.PodAcquired("warm", req.Tenants...)
 		req.Starting = 0
 		if dual {
 			req.Capacity["cpu"] = policy.Capacity{Live: 3}
 		}
+		// A ready replacement no longer counts as starting. Try to
+		// acquire it before retiring another idle pod.
+		req.NoCapacity = false
+		delete(req.Exhausted, "cpu")
 		ds := p.RequestClaim(req)
+		if len(ds) != 1 {
+			t.Fatalf("ready replacement: %v", ds)
+		}
+		if _, ok := ds[0].(policy.Acquire); !ok {
+			t.Errorf("dual=%t: ready replacement: %v", dual, ds)
+		}
+		p.PodAcquired("warm", req.Tenants...)
+		ds = p.RequestClaim(req)
 		if len(ds) != 1 {
 			t.Fatalf("replacement: %v", ds)
 		}
@@ -186,4 +197,44 @@ func TestReturningLenderDoesNotRetireTwiceForOneTask(t *testing.T) {
 			t.Errorf("dual=%t: weighted grant: %v", dual, ds)
 		}
 	}
+}
+
+func TestReplacementMissingAfterAcquire(t *testing.T) {
+	run(t, []scenario{{
+		name:  "an unfulfilled start does not block another retirement",
+		cfg:   budget(2),
+		setup: setup(tenant("a", plain), tenant("d", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}), warmPod("1", "a"), warmPod("2", "a")),
+		steps: steps(
+			[]step{{do: pending("d", policy.KindPool)}},
+			runs(1, "1", poolTask("a1", "a", ""), "1"),
+			runs(2, "2", poolTask("a2", "a", ""), "2"),
+			[]step{
+				{do: pending("d", policy.KindPool, queued("d1", 0, 0))},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: requestKinds(full(2), poolOnly, nil, "d"), want: []string{"delete 1 (idle, its room taken for queued work)"}},
+				{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+				{do: requestKinds(pool{live: 2}, poolOnly, nil, "d"), want: []string{"acquire"}},
+				{do: requestKinds(full(2), poolOnly, nil, "d"), want: []string{"delete 2 (idle, its room taken for queued work)"}},
+			}),
+	}})
+}
+
+func TestReplacementLimitedByQuota(t *testing.T) {
+	run(t, []scenario{{
+		name:  "a backlog at quota one needs one replacement",
+		cfg:   budget(2),
+		setup: setup(tenant("a", plain), tenant("b", plain), tenant("d", policy.TenantSettings{Quota: 1, Weight: 3}), warmPod("1", "a"), warmPod("2", "a")),
+		steps: steps(
+			runs(1, "1", poolTask("a1", "a", ""), "1"),
+			runs(2, "2", poolTask("a2", "a", ""), "2"),
+			[]step{
+				{do: pending("d", policy.KindPool, queued("d1", 0, 0), queued("d2", 0, 0))},
+				{do: pending("a", policy.KindPool, queued("a3", 0, 0))},
+				{do: pending("b", policy.KindPool, queued("b1", 0, 0))},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: requestKinds(full(2), poolOnly, nil, "d", "a", "b"), want: []string{"delete 1 (idle, its room taken for queued work)"}},
+				{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+				{do: requestKinds(pool{live: 2, starting: 1, noCapacity: true}, poolOnly, nil, "d", "a", "b"), want: []string{"claim a/pool id=3 pod=2"}},
+			}),
+	}})
 }

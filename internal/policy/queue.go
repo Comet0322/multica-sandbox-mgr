@@ -325,13 +325,18 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 		need := 0
 		if l := p.pending[tg]; l != nil {
 			need = max(len(l.queued)-p.claimsFor(tg), 0)
+			if quota := p.tenants[tg.Tenant].Quota; quota > 0 {
+				need = min(need, max(quota-p.running(tg.Tenant), 0))
+			}
 		}
 		for _, ts := range p.waiting {
 			if ts.Tenant == tg.Tenant && ts.Kind == tg.Kind {
 				need++
 			}
 		}
-		if min(assigned, req.Starting) >= need {
+		// A ready replacement leaves Starting before PodAcquired clears
+		// its debit. Try Acquire first, then retry if the pool is empty.
+		if assigned >= need && (!req.NoCapacity || req.Starting >= need) {
 			return nil
 		}
 	}
