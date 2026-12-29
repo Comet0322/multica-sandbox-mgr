@@ -322,13 +322,7 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	// Wanted covers the whole runtime. A different tenant's backlog
 	// must not cause another retirement for a task already covered.
 	if assigned > 0 {
-		need := 0
-		if l := p.pending[tg]; l != nil {
-			need = max(len(l.queued)-p.claimsFor(tg), 0)
-			if quota := p.tenants[tg.Tenant].Quota; quota > 0 {
-				need = min(need, max(quota-p.running(tg.Tenant), 0))
-			}
-		}
+		need := p.queuedWanted(tg.Tenant, []Kind{tg.Kind}, map[Target]int{tg: p.claimsFor(tg)})
 		for _, ts := range p.waiting {
 			if ts.Tenant == tg.Tenant && ts.Kind == tg.Kind {
 				need++
@@ -498,44 +492,7 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 		}
 	}
 	for _, t := range tenants {
-		s, served := p.tenants[t]
-		if !served {
-			continue
-		}
-		queued := 0
-		seen := map[string]bool{}
-		for _, pd := range p.pods {
-			if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
-				seen[pd.key] = true
-			}
-		}
-		for _, k := range kinds {
-			if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
-				continue
-			}
-			if l := p.pending[Target{t, k}]; l != nil {
-				// A burst for one shared key needs at most one new pod.
-				n := 0
-				for _, q := range l.queued {
-					if p.shared(q.Key) {
-						if seen[q.Key] {
-							continue
-						}
-						seen[q.Key] = true
-					}
-					n++
-				}
-				n = max(n-inFlight[Target{t, k}], 0)
-				if !p.clean(k) {
-					n = max(n-p.idlePods(t, k), 0)
-				}
-				queued += n
-			}
-		}
-		if s.Quota > 0 {
-			queued = min(queued, max(s.Quota-p.running(t), 0))
-		}
-		n += queued
+		n += p.queuedWanted(t, kinds, inFlight)
 	}
 	for _, pd := range p.pods {
 		if pd.phase == PhaseWarm && p.matches(pd.id, kinds[0]) && pd.claim == nil {
@@ -543,6 +500,49 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 		}
 	}
 	return max(n, 0)
+}
+
+// queuedWanted counts the additional pods one tenant can use on this
+// runtime. Room for a single target follows the same key and quota rules.
+func (p *Policy) queuedWanted(t string, kinds []Kind, inFlight map[Target]int) int {
+	s, served := p.tenants[t]
+	if !served {
+		return 0
+	}
+	queued := 0
+	seen := map[string]bool{}
+	for _, pd := range p.pods {
+		if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
+			seen[pd.key] = true
+		}
+	}
+	for _, k := range kinds {
+		if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
+			continue
+		}
+		if l := p.pending[Target{t, k}]; l != nil {
+			// A burst for one shared key needs at most one new pod.
+			n := 0
+			for _, q := range l.queued {
+				if p.shared(q.Key) {
+					if seen[q.Key] {
+						continue
+					}
+					seen[q.Key] = true
+				}
+				n++
+			}
+			n = max(n-inFlight[Target{t, k}], 0)
+			if !p.clean(k) {
+				n = max(n-p.idlePods(t, k), 0)
+			}
+			queued += n
+		}
+	}
+	if s.Quota > 0 {
+		queued = min(queued, max(s.Quota-p.running(t), 0))
+	}
+	return queued
 }
 
 // idlePods counts a tenant's idle pods no claim was made against.

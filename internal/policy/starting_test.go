@@ -238,3 +238,30 @@ func TestReplacementLimitedByQuota(t *testing.T) {
 			}),
 	}})
 }
+
+func TestReturningLenderWithSharedIssue(t *testing.T) {
+	d1, d2 := queued("d1", 0, 0), queued("d2", 0, 0)
+	d1.Key, d2.Key = "issue:1", "issue:1"
+	run(t, []scenario{{
+		name: "one start covers two siblings despite another tenant's backlog",
+		cfg: func(c *policy.Config) {
+			c.MaxPods = 3
+			c.TaskSlots = 2
+			c.SharedKey = func(k string) bool { return k == "issue:1" }
+		},
+		setup: setup(tenant("a", policy.TenantSettings{Weight: 3}), tenant("b", plain), tenant("d", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}), warmPod("x", "a"), warmPod("y", "a"), warmPod("z", "a")),
+		steps: steps(
+			[]step{{do: pending("d", policy.KindPool)}},
+			runs(1, "x", poolTask("a1", "a", ""), "x"),
+			runs(2, "y", poolTask("a2", "a", ""), "y"),
+			runs(3, "z", poolTask("a3", "a", ""), "z"),
+			[]step{
+				{do: pending("d", policy.KindPool, d1, d2)},
+				{do: pending("b", policy.KindPool, queued("b1", 0, 0))},
+				{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+				{do: requestKinds(full(3), poolOnly, nil, "d", "a", "b"), want: []string{"delete x (idle, its room taken for queued work)"}},
+				{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+				{do: requestKinds(pool{live: 3, starting: 1, noCapacity: true}, poolOnly, nil, "d", "a", "b")},
+			}),
+	}})
+}
