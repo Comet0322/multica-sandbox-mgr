@@ -72,7 +72,8 @@ type Config struct {
 // RuntimeSet is the runtimes of one kind the source registers in every
 // workspace.
 type RuntimeSet struct {
-	Kind policy.Kind
+	Runtime string
+	Kind    policy.Kind
 	// Machine is how these runtimes appear in the runtime list. For the pool
 	// kind a workspace's own runtime name, when it has one, comes first.
 	multica.Machine
@@ -297,7 +298,7 @@ func (s *Source) reload(ctx context.Context, workspaces []WorkspaceConfig) (Relo
 				name = wc.RuntimeName
 			}
 			ws.sets = append(ws.sets, kindSet{kind: set.Kind, rt: s.up.Runtimes(multica.RuntimesConfig{
-				WorkspaceID: wc.WorkspaceID, Name: name, DeviceName: set.DeviceName, DaemonIDSuffix: DaemonIDSuffix(set.Kind),
+				Backing: set.Runtime, WorkspaceID: wc.WorkspaceID, Name: name, DeviceName: set.DeviceName, DaemonIDSuffix: DaemonIDSuffix(set.Kind),
 				Providers: s.cfg.Providers, Visibility: s.cfg.RuntimeVisibility, Log: s.log, Now: s.now,
 			})})
 		}
@@ -422,6 +423,9 @@ func (s *Source) Claim(ctx context.Context, tenant string, kind policy.Kind, pod
 		s.log.Error("claimed task has no ID; it will be reclaimed by the server", "workspace_id", tenant)
 		return nil, nil
 	}
+	if rt.ServiceRuntime() != "" && !slices.Contains(ids, claimed.RuntimeID) {
+		return nil, fmt.Errorf("claim returned task %s for an unrequested runtime", claimed.ID)
+	}
 	owner := strings.ToLower(claimed.WorkspaceID)
 	return &core.Task{Task: claimed.PolicyTask(owner, kind), Email: claimed.Email(), Payload: claimed.Raw}, nil
 }
@@ -516,13 +520,20 @@ func (s *Source) HeartbeatOnce(ctx context.Context) {
 // from the catalog's pod report: the pods run one image, so any pod's report
 // is every runtime's. Without one, or when Multica does not take it, a pod is
 // asked.
+func (s *Source) catalogKey(rt *multica.Runtimes, provider string) string {
+	if provider == "" {
+		return ""
+	}
+	return rt.ServiceRuntime() + "\x00" + provider
+}
+
 func (s *Source) answerModels(ctx context.Context, rt *multica.Runtimes, runtimeID, requestID string) {
 	provider := rt.Provider(runtimeID)
 	if report, ok := s.cfg.Models[provider]; ok {
 		s.postModels(ctx, rt, runtimeID, requestID, report, "configuration")
 		return
 	}
-	if report, ok := s.models.Report(provider); ok && s.postModels(ctx, rt, runtimeID, requestID, report, "catalog") {
+	if report, ok := s.models.Report(s.catalogKey(rt, provider)); ok && s.postModels(ctx, rt, runtimeID, requestID, report, "catalog") {
 		return
 	}
 	s.pods.NoteModelRequest(runtimeID, requestID)
@@ -547,7 +558,11 @@ func (s *Source) ModelsReported(runtimeID string, report []byte) {
 	if ws == nil {
 		return
 	}
-	if provider := ws.owning(runtimeID).Provider(runtimeID); s.models.Remember(provider, report) {
+	rt := ws.owning(runtimeID)
+	if rt == nil {
+		return
+	}
+	if provider := rt.Provider(runtimeID); s.models.Remember(s.catalogKey(rt, provider), report) {
 		s.log.Info("model list kept for the provider's runtimes", "provider", provider, "runtime_id", runtimeID)
 	}
 }
@@ -604,7 +619,14 @@ func (s *Source) Register(ctx context.Context, podID string, req multica.Registr
 	// for a runtime it hosts, and the pod may be given a task of any kind.
 	var resp map[string]json.RawMessage
 	var runtimes []json.RawMessage
+	runtime := ""
+	if pods, ok := s.pods.(interface{ Runtime(string) string }); ok {
+		runtime = pods.Runtime(podID)
+	}
 	for _, set := range ws.sets {
+		if set.rt.ServiceRuntime() != runtime {
+			continue
+		}
 		registration, err := set.rt.Register(ctx, req.Raw, req.Headers)
 		if err != nil {
 			s.log.Warn("register the workspace's runtimes from a pod", "pod_id", podID, "workspace_id", id, "kind", set.kind, "error", err)
@@ -619,6 +641,9 @@ func (s *Source) Register(ctx context.Context, podID string, req multica.Registr
 			resp = answer
 		}
 		runtimes = append(runtimes, these...)
+	}
+	if resp == nil {
+		return nil, "", unavailable
 	}
 	if runtimes == nil {
 		runtimes = []json.RawMessage{}

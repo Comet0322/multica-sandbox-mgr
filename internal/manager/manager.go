@@ -104,6 +104,8 @@ type Config struct {
 	// instead of creating them itself. Its TicketKey, Notify, Audit, Log and
 	// Now are the manager's.
 	Remote *sandbox.RemoteConfig
+	// Pools replaces the legacy registrations and budget in service mode.
+	Pools []RuntimePool
 	// TicketKey derives the pod tokens of Remote's pods (a key of its own,
 	// derived from the payload key).
 	TicketKey []byte
@@ -251,6 +253,20 @@ func (c *Config) normalize() error {
 		}
 		seen[k] = true
 	}
+	if len(c.Pools) > 0 {
+		if c.Remote == nil {
+			return fmt.Errorf("runtime pools require sandbox service")
+		}
+		if _, err := routes(c.Pools); err != nil {
+			return err
+		}
+		c.Runtimes = nil
+		for _, p := range c.Pools {
+			for _, d := range p.Daemons {
+				c.Runtimes = append(c.Runtimes, d.ID)
+			}
+		}
+	}
 	if c.Quota < 0 {
 		return fmt.Errorf("quota must not be negative")
 	}
@@ -366,6 +382,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	audit := core.NewAuditLog(cfg.AuditLog, m.clock, func(err error) { log.Error("write audit record", "error", err) })
 	// maxPods is the budget the policy keeps; zero leaves it to the pool.
 	maxPods := 0
+	routing, _ := routes(cfg.Pools)
 	// noPause: pod-template mode cannot pause a pod, so it holds no key.
 	noPause := false
 	if svc == nil && sim == nil && cfg.Remote != nil {
@@ -373,12 +390,25 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		rc.TaskSlots = cfg.MaxConcurrentTasksPerIssue
 		rc.TicketKey = cfg.TicketKey
 		rc.Notify, rc.Audit, rc.Log, rc.Now = forwardNotifier{m}, sandboxAudit{audit}, log, m.clock.Now
-		remote, err := sandbox.NewRemote(rc)
-		if err != nil {
-			return nil, err
+		if len(cfg.Pools) > 0 {
+			rc.Fenced = true
+			fleet := sandbox.NewFleet()
+			for _, p := range cfg.Pools {
+				rc.Runtime, rc.WarmPods, rc.MaxPods = p.Runtime, p.Warm, p.Max
+				if err := fleet.Add(rc); err != nil {
+					return nil, err
+				}
+				maxPods += p.Max
+			}
+			svc, m.podRun, m.readLive = fleet, fleet.Run, fleet.LivePods
+		} else {
+			remote, err := sandbox.NewRemote(rc)
+			if err != nil {
+				return nil, err
+			}
+			svc, m.podRun, m.readLive = remote, remote.Run, remote.LivePods
+			maxPods = remote.MaxPods()
 		}
-		svc, m.podRun, m.readLive = remote, remote.Run, remote.LivePods
-		maxPods = remote.MaxPods()
 	}
 	if svc == nil && sim == nil {
 		if cfg.Kube == nil {
@@ -398,7 +428,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	c, err := core.New(core.Config{
 		Log: log, Clock: m.clock, Audit: audit, Store: cfg.Store, RemovedReason: "workspace removed",
 		SharedKey: multica.IsIssueKey, TaskSlots: cfg.MaxConcurrentTasksPerIssue,
-		Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, Backoff: cfg.UpstreamBackoff,
+		Routes: routing, Kinds: cfg.Runtimes, HoldTimeout: cfg.HoldTimeout, Linger: cfg.HoldLinger, NoPause: noPause, MaxIdle: cfg.PodMaxIdle, MaxPods: maxPods, Backoff: cfg.UpstreamBackoff,
 		DispatchInterval: cfg.DispatchInterval, ReconcileInterval: cfg.ReconcileInterval, LeaseMax: cfg.LeaseMax,
 		DrainTimeout: cfg.DrainTimeout, DrainPoll: cfg.DrainPoll,
 	})
@@ -406,14 +436,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 		return nil, err
 	}
 	client := multica.NewClient(cfg.MulticaURL, cfg.PAT, cfg.DaemonID, log)
-	var sets []tasksource.RuntimeSet
-	for _, k := range cfg.Runtimes {
-		set := tasksource.RuntimeSet{Kind: k, Machine: cfg.Pool}
-		if k == policy.KindClean {
-			set.Machine = cfg.Clean
-		}
-		sets = append(sets, set)
-	}
+	sets := cfg.registrations()
 	src := tasksource.New(tasksource.Config{
 		Log: log, Now: m.clock.Now, Client: client, Providers: cfg.Providers, Runtimes: sets,
 		RuntimeVisibility: cfg.RuntimeVisibility, Quota: cfg.Quota,
@@ -424,7 +447,7 @@ func build(cfg Config, log *slog.Logger, svc pool.Service, sim SimulatedPods) (*
 	if sim != nil {
 		m.pool, m.podRun = sim(c, src, client)
 	} else {
-		pl := pool.New(pool.Config{Log: log, Now: m.clock.Now, Service: svc, Client: client, Wake: cfg.DispatchInterval > 0})
+		pl := pool.New(pool.Config{Log: log, Now: m.clock.Now, Service: svc, Routes: routing, Client: client, Wake: cfg.DispatchInterval > 0})
 		pl.Connect(c, src)
 		m.pool, m.real = pl, pl
 	}

@@ -8,6 +8,14 @@ Multica it is one account's local daemon: it serves every workspace that
 account belongs to, finds new ones by itself, and needs no workspace list
 (SIGHUP looks again at once).
 
+## Upgrading from v0.5.1
+
+The manager applies additive migration 00004 for outstanding sandbox
+creates. Existing settings still select one backing. Follow the controlled
+[manager upgrade and rollback](RUNTIME-POOLS.md#migration-and-rollback)
+even with one service runtime. Earlier leaders cannot recover a pending
+create. Pod-template mode does not use the new table.
+
 ## Upgrading from v0.5.0
 
 In service mode, first complete the [sandbox service v0.6.0 upgrade](https://github.com/Comet0322/sandbox-service/blob/v0.6.0/docs/DEPLOYMENT.md#upgrading-to-v060).
@@ -16,11 +24,9 @@ that every replica serves the new runtime set. Older replicas lack
 `GET /v1/live-pods`, so the page can show the live count as unavailable
 during a mixed rollout. Template mode skips this step.
 
-Build both images at v0.5.1 as below, update the pod template and roll
-the manager Deployment. Keep the same settings, credentials, permissions
-and database. Check `/readyz` and the live counts on `/dispatch`. There
-is no migration. To roll back, restore the previous manager and pod image
-references before reverting the service.
+Build both images at v0.6.0 as below, update the pod template and follow
+the v0.5.1 upgrade instructions above. Check `/readyz` and the live counts
+on `/dispatch`. Complete manager rollback before reverting the service.
 
 ## One namespace: Multica, the manager and its pods
 
@@ -70,13 +76,13 @@ electing one leader (see [Two replicas](#two-replicas-one-leader)).
    version as their tag:
 
    ```bash
-   git checkout v0.5.1
-   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.5.1 \
+   git checkout v0.6.0
+   docker build -f deploy/Dockerfile.manager --build-arg VERSION=v0.6.0 \
      --build-arg COMMIT=$(git rev-parse --short HEAD) \
-     -t <registry>/multica-sandbox-manager:v0.5.1 .
+     -t <registry>/multica-sandbox-manager:v0.6.0 .
    docker build -f deploy/Dockerfile.pod --build-context multica=../multica \
-     --build-arg VERSION=v0.5.1 -t <registry>/multica-sandbox-pod:v0.5.1 .
-   docker run --rm <registry>/multica-sandbox-manager:v0.5.1 -version
+     --build-arg VERSION=v0.6.0 -t <registry>/multica-sandbox-pod:v0.6.0 .
+   docker run --rm <registry>/multica-sandbox-manager:v0.6.0 -version
    ```
 
    | Image | Tag | Built from |
@@ -285,9 +291,11 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
+| `SANDBOX_SERVICE_FENCING` | unset | Set `required` to fence a single backing. Explicit pools always require service v0.8.0 with a fenced client. |
+| `SANDBOX_POOLS` | unset | JSON array of sandbox-service runtimes with warm and maximum counts and daemon registrations. See [Runtime pools](RUNTIME-POOLS.md) for the settings it replaces. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |
 | `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` | `1` | Positive integer. Limits simultaneous task leases for one issue in one workspace. Extra tasks wait on that sandbox. |
-| `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting, running and idle. Held pods are paused and do not count. |
+| `SANDBOX_MAX_PODS` | `10` | The budget: the most pods that run at once, warm, starting, running and idle. Lingering pods count until paused. Snapshot-only holds take no slots. |
 | `SANDBOX_WARM_PODS` | `1` with `SANDBOX_SERVICE_URL`, else `2` | Ready pods kept that have served no one; with the sandbox service, more are bound as tasks queue, and the spares go after a minute. At least `1`, since the manager learns each workspace's runtimes from a pod's daemon (`0` is refused), and at most `SANDBOX_MAX_PODS`. |
 | `SANDBOX_POD_START_TIMEOUT` | `1m` | How long a new pod may take until its daemon registers a runtime. Past it the pod is deleted and creation backs off (template mode 10s to 5m, remote mode 2s to 1m). Undelivered work waits for replacement capacity. With the sandbox service the pod is a warm one whose image is pulled already, so a minute is ample. Creating pods from a template, the time includes pulling the pod image (about 1.5 GB with the agent CLIs) on a node that has not got it: raise it there, or a cold node's pods time out and, three in a row, break the pods. |
 | `SANDBOX_POD_OWNER` | none | `deployment/<name>`: the Deployment in the namespace that owns every pod created from then on (see [Pod owner and Argo CD](#pod-owner-and-argo-cd)), normally the manager's own. Needs `get` on that Deployment; the manager does not start when it cannot read it. Unset, pods have no owner. |

@@ -74,7 +74,14 @@ func (p *Pool) FilterRuntimes(pod, ws string, ids []string) []string {
 	return out
 }
 
+func (p *Pool) Runtime(pod string) string { sp, _ := p.svc.Pod(sandbox.PodID(pod)); return sp.Runtime }
 func (p *Pool) CanClaim(pod, ws string, kind policy.Kind) bool {
+	if f, ok := p.svc.(*sandbox.Fleet); ok {
+		runtime := p.cfg.Routes[kind].Runtime
+		if runtime == "" || p.Runtime(pod) != runtime || !f.Member(runtime).ListAvailable() {
+			return false
+		}
+	}
 	if r, ok := p.svc.(*sandbox.RemoteService); ok && !r.ListAvailable() {
 		return false
 	}
@@ -82,6 +89,9 @@ func (p *Pool) CanClaim(pod, ws string, kind policy.Kind) bool {
 }
 
 func (p *Pool) Operations() (map[string]int, map[string]sandbox.Retry) {
+	if r, ok := p.svc.(*sandbox.Fleet); ok {
+		return r.Operations()
+	}
 	if r, ok := p.svc.(*sandbox.RemoteService); ok {
 		return r.Operations()
 	}

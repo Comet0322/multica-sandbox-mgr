@@ -25,6 +25,47 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.6.0] - 2026-12-29
+
+### Added
+
+- One manager can register multiple daemon identities on separate
+  sandbox-service runtimes. Each runtime has its own warm target, live
+  budget, registration source, model cache and issue ownership. Workspace
+  quotas and fair sharing still span the manager.
+- The inventory adds per-runtime counts in `pools` and identifies each
+  pod's runtime. The dispatch grid continues to use physical Pod UIDs.
+
+### Pins, Migration, Compatibility
+
+- Multica v0.11.0, fork `security/v0.11.0` at
+  `738d386698ca0378053a27135e663dfb07de3a54`. Go 1.26.10,
+  toolchain go1.27.5, both builds on `golang:1.27.5-alpine`.
+- Migration 00004 adds a per-instance, per-runtime create journal.
+  A new leader can replay an unanswered service create under its original
+  key without spending another slot. Existing kind columns still hold
+  daemon IDs. Keep the incumbent `pool` and `clean` identifiers.
+- Migration 00005 records the sandbox generation at task handoff. A
+  replacement leader can resolve skills for that exact handed task while
+  the daemon registers again. Earlier rows still require registration.
+- Compatibility checks use Multica v0.11.0 and sandbox-service v0.6.0
+  (`05fef15`) with the legacy client. Explicit pools need sandbox-service
+  v0.8.0 with lifecycle fencing. Isolated kind evidence in
+  `/tmp/mr-strict/evidence/` records the manager commit in `head`,
+  result in `exit-code` and cleanup in `leftovers` for each run.
+  Paired checks against service `480ff10` are in
+  `/tmp/pair59d1/evidence/`. See `/tmp/pair59d1/report.md` for the
+  exact candidate pairs, company rollover results and open release gates.
+
+### Deploying
+
+- Stop older replicas and settle outstanding service requests before
+  starting v0.6.0 with legacy settings. Existing configurations and
+  daemon identities still work. To enable `SANDBOX_POOLS`, configure the
+  service v0.8.0 templates, allowlist and lifecycle scope key first.
+  Wait for all service and gateway replicas, then switch all managers together.
+  Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).
+
 ## [v0.5.1] - 2026-12-22
 
 ### Fixed
@@ -555,7 +596,8 @@ high availability.
   the pod image `multica-sandbox-pod`; pods from the sandbox service; two
   replicas with a leader; the manifests in `deploy/company/`.
 
-[Unreleased]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.1...HEAD
+[Unreleased]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.6.0...HEAD
+[v0.6.0]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.1...v0.6.0
 [v0.5.1]: https://github.com/Comet0322/multica-sandbox-mgr/compare/v0.5.0...v0.5.1
 [v0.4.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.3.0...v0.4.0
 [v0.3.0]: https://github.com/Comet0322/multica-sandbox/compare/v0.2.2...v0.3.0

@@ -46,6 +46,7 @@ type Sandbox struct {
 	// Env is the create's env, which every incarnation's workload gets.
 	Env        map[string]string
 	Generation int
+	Revision   int
 	CreatedAt  time.Time
 	ExpiresAt  time.Time
 	// TransitionAt is when the sandbox last changed state.
@@ -130,7 +131,7 @@ type sandboxJSON struct {
 func (sb *Sandbox) json() sandboxJSON {
 	out := sandboxJSON{ID: sb.ID, Status: statusJSON{State: sb.State, Reason: sb.Reason, Message: sb.Message, LastTransitionAt: sb.TransitionAt.UTC().Format(time.RFC3339Nano)},
 		Metadata:   maps(sb.Metadata),
-		Extensions: map[string]string{"runtime": sb.Runtime, "generation": strconv.Itoa(sb.Generation)},
+		Extensions: map[string]string{"runtime": sb.Runtime, "generation": strconv.Itoa(sb.Generation), "revision": strconv.Itoa(sb.Revision)},
 		CreatedAt:  sb.CreatedAt.UTC().Format(time.RFC3339Nano)}
 	if !sb.ExpiresAt.IsZero() {
 		out.ExpiresAt = sb.ExpiresAt.UTC().Format(time.RFC3339Nano)
@@ -231,6 +232,7 @@ func (f *Service) serve(w http.ResponseWriter, r *http.Request) {
 // Callers hold f.mu.
 func (f *Service) to(sb *Sandbox, state, reason, message string) {
 	if sb.State != state {
+		sb.Revision++
 		sb.TransitionAt = f.now()
 	}
 	sb.State, sb.Reason, sb.Message = state, reason, message
@@ -274,7 +276,7 @@ func (f *Service) create(w http.ResponseWriter, r *http.Request) {
 	}
 	rt, _ := req.Extensions["runtime"].(string)
 	sb := &Sandbox{ID: fmt.Sprintf("sbx%06d", f.n), Runtime: rt, State: Running, Metadata: maps(req.Metadata), Env: maps(req.Env),
-		Generation: 1, CreatedAt: now, ExpiresAt: now.Add(life), TransitionAt: now}
+		Generation: 1, Revision: 1, CreatedAt: now, ExpiresAt: now.Add(life), TransitionAt: now}
 	f.boxes[sb.ID] = sb
 	f.order = append(f.order, sb.ID)
 	if key := r.Header.Get("Idempotency-Key"); key != "" {

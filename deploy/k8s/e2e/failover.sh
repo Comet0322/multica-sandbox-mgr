@@ -38,11 +38,20 @@ declare -A admp=([a]=${E2E_REPLICA_A_ADMIN_PORT:-8803} [b]=${E2E_REPLICA_B_ADMIN
 declare -A pid=()
 proxy=""
 
+# Optional second backing for the service-mode takeover and rolling restart.
+pool_args=()
+if [ "${E2E_DUAL_RUNTIME:-}" = 1 ]; then
+	[ -n "$remote" ] || fail "dual runtime failover needs the sandbox service"
+	export SANDBOX_SERVICE_FENCING=required
+	pool_args=(SANDBOX_MANAGER_NAME= SANDBOX_RUNTIMES= SANDBOX_SERVICE_RUNTIME= SANDBOX_WARM_PODS= SANDBOX_MAX_PODS=
+		'SANDBOX_POOLS=[{"runtime":"multica","warm":1,"max":2,"daemons":[{"id":"pool","name":"Standard","reuse":"pool"}]},{"runtime":"multica-locked","warm":1,"max":2,"daemons":[{"id":"clean","name":"Locked","reuse":"clean"}]}]')
+fi
+
 # start_replica NAME: start the replica and wait until it answers (as a
 # follower or the leader), polling every 50 ms so that a gap measured across
 # it is not rounded up.
 start_replica() {
-	launch_manager "$state/manager-$1.log" SANDBOX_MANAGER_REPLICA="e2e-$run-$1" \
+	launch_manager "$state/manager-$1.log" "${pool_args[@]}" SANDBOX_MANAGER_REPLICA="e2e-$run-$1" \
 		SANDBOX_MANAGER_LISTEN="127.0.0.1:${podp[$1]}" SANDBOX_POOL_ADMIN_LISTEN="127.0.0.1:${admp[$1]}"
 	pid[$1]=$!
 	local i
@@ -154,6 +163,12 @@ inv_a=$(curl -fsS "http://127.0.0.1:${admp[a]}/v1/inventory" | jq -c '[.workspac
 inv_b=$(curl -fsS "http://127.0.0.1:${admp[b]}/v1/inventory" | jq -c '[.workspaces[].workspace_id]') ||
 	fail "the follower's admin API did not answer"
 [ "$inv_a" = "$inv_b" ] || fail "the follower's inventory $inv_b is not the leader's $inv_a"
+if ((${#pool_args[@]})); then
+	locked_id=$(runtime clean)
+	locked_agent=$(make_agent locked "$locked_id" '{"SANDBOX_FAKE_SLEEP":"45"}')
+	locked_issue=$(new_issue "locked failover" "$locked_agent")
+	locked_task=$(wait_tasks "$locked_issue" 1 running 120)
+fi
 i1=$(new_issue "failover" "$slow")
 t1task=$(wait_tasks "$i1" 1 running 120)
 sleep 5
@@ -168,6 +183,14 @@ start_replica a
 sleep 3
 [ "$(leader)" = b ] || fail "replica b should lead after the failover"
 wait_tasks "$i1" 1 completed 120 >/dev/null
+if ((${#pool_args[@]})); then
+	wait_tasks "$locked_issue" 1 completed 120 >/dev/null
+	[ "$(runs "$locked_issue")" = "1 1" ] || fail "duplicate locked task"
+	[ "$(runtime clean)" = "$locked_id" ] || fail "locked identity changed"
+	locked_pod=$(lease_pod "$locked_task")
+	[ "$(sbx GET "/sandboxes/$locked_pod" | jq -r .extensions.runtime)" = multica-locked ] || fail "wrong runtime after takeover"
+	pass "second runtime kept its ID and completed $locked_task once on $locked_pod after leader loss"
+fi
 reason=$(leases | jq -r --arg t "$t1task" '[.[] | select(.task_id == $t)][0].end_reason // empty')
 [ "$reason" = "pod reported complete" ] || fail "task $t1task's lease ended '$reason', want its completion relayed by the new leader"
 [ "$(runs "$i1")" = "1 1" ] || fail "the issue has $(runs "$i1") task runs and agent comments, want 1 1"

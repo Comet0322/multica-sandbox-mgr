@@ -54,6 +54,7 @@ type View struct {
 
 // ClaimedView is a task claimed upstream that no pod has picked up yet.
 type ClaimedView struct {
+	Kind       policy.Kind
 	ID, Tenant string
 	// PodID is the pod it was placed on, empty until the policy placed it.
 	PodID     string
@@ -70,7 +71,7 @@ func (c *Core) View() View {
 
 // Snapshot reads local state without triggering lifecycle operations.
 func (c *Core) Snapshot() View {
-	live, _ := c.livePods()
+	live, _, _ := c.livePods()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{Pods: map[string]PodView{}, Shares: c.policy.Shares(), LivePods: live, Queued: map[string][]policy.Pending{}}
@@ -87,12 +88,12 @@ func (c *Core) Snapshot() View {
 		v.Pods[id] = pv
 		for _, t := range pd.queue {
 			placed[t.ID] = id
-			v.Claimed = append(v.Claimed, ClaimedView{ID: t.ID, Tenant: t.Tenant, PodID: id, Email: t.Email, ClaimedAt: t.ClaimedAt})
+			v.Claimed = append(v.Claimed, ClaimedView{Kind: t.Kind, ID: t.ID, Tenant: t.Tenant, PodID: id, Email: t.Email, ClaimedAt: t.ClaimedAt})
 		}
 	}
 	for id, t := range c.claimed {
 		if _, ok := placed[id]; !ok {
-			v.Claimed = append(v.Claimed, ClaimedView{ID: id, Tenant: t.Tenant, Email: t.Email, ClaimedAt: t.ClaimedAt})
+			v.Claimed = append(v.Claimed, ClaimedView{Kind: t.Kind, ID: id, Tenant: t.Tenant, Email: t.Email, ClaimedAt: t.ClaimedAt})
 		}
 	}
 	slices.SortFunc(v.Claimed, func(a, b ClaimedView) int {

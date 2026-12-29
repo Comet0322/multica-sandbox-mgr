@@ -35,6 +35,7 @@ type Config struct {
 	Store Store
 
 	// Kinds are the runtime kinds claimed for. Empty means the pool kind.
+	Routes        map[policy.Kind]policy.Route
 	Kinds         []policy.Kind
 	RemovedReason string
 	HoldTimeout   time.Duration
@@ -161,13 +162,14 @@ func New(cfg Config) (*Core, error) {
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
 		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
 	pol, err := policy.New(policy.Config{
+		Runtime: func(id string) string { pd, _ := c.pool.Pod(id); return pd.Runtime },
 		Ready: func(id, tenant string, k policy.Kind) bool {
 			return c.pool.CanClaim(id, tenant, k)
 		},
-		Now:           c.now,
-		SharedKey:     cfg.SharedKey,
-		TaskSlots:     cfg.TaskSlots,
-		CleanEnabled:  slices.Contains(cfg.Kinds, policy.KindClean),
+		Now:       c.now,
+		SharedKey: cfg.SharedKey,
+		TaskSlots: cfg.TaskSlots,
+		Routes:    cfg.Routes, CleanEnabled: slices.Contains(cfg.Kinds, policy.KindClean),
 		RemovedReason: cfg.RemovedReason,
 		HoldTimeout:   cfg.HoldTimeout,
 		Linger:        cfg.Linger,

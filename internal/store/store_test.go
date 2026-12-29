@@ -207,11 +207,11 @@ func TestOpenMigrates(t *testing.T) {
 		t.Errorf("the migration was logged %d times, want once:\n%s", n, logs.String())
 	}
 	tables := ids(t, conn, `SELECT table_name::text FROM information_schema.tables WHERE table_schema = current_schema() ORDER BY 1`)
-	if want := []string{"leader", "pods", "schema_version", "tasks"}; !reflect.DeepEqual(tables, want) {
+	if want := []string{"leader", "pending_creates", "pods", "schema_version", "tasks"}; !reflect.DeepEqual(tables, want) {
 		t.Fatalf("tables = %v, want %v", tables, want)
 	}
-	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 3 {
-		t.Fatalf("schema version = %d, want 3", v)
+	if v := column[int64](t, conn, `SELECT max(version_id) FROM schema_version`); v != 5 {
+		t.Fatalf("schema version = %d, want 5", v)
 	}
 }
 
@@ -231,7 +231,7 @@ func TestWriteLoadRoundTrip(t *testing.T) {
 			Email:   "person@example.com",
 			Payload: json.RawMessage(`{"task":"a","prompt":"do it"}`),
 		},
-		PodID: "pod-a", State: core.TaskHanded, ClaimedAt: at(1).In(cst), StartedAt: at(2).In(cst),
+		PodID: "pod-a", State: core.TaskHanded, HandedGeneration: 3, ClaimedAt: at(1).In(cst), StartedAt: at(2).In(cst),
 	}
 	waiting := core.TaskRow{
 		Task:      core.Task{Task: policy.Task{ID: "task-b", Tenant: "ws-2", Kind: policy.KindPool}, Payload: json.RawMessage(`{"task":"b"}`)},

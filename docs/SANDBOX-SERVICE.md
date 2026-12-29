@@ -9,6 +9,8 @@ checked with are in the [CHANGELOG](../CHANGELOG.md) (v0.5.1 with sandbox
 service v0.6.0). The dispatch page uses `GET /v1/live-pods` with the same
 client key. An older service leaves the live count unavailable.
 
+See [Runtime pools](RUNTIME-POOLS.md) for multiple service runtimes sharing an instance.
+
 ## The calls
 
 Every call carries the manager's client key (`SANDBOX_SERVICE_KEY`) as

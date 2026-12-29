@@ -11,6 +11,7 @@ const StatusQueued = "queued"
 
 // Pending is a task on a pending list, as the server lists it.
 type Pending struct {
+	Kind Kind
 	// Key is a placement hint only. The claim determines ownership.
 	Key       string
 	ID        string
@@ -39,6 +40,9 @@ func (p *Policy) PendingChanged(tenant string, kind Kind, tasks []Pending) {
 	l := &pendingList{}
 	for _, t := range tasks {
 		if t.Status == StatusQueued {
+			if len(p.cfg.Routes) > 0 {
+				t.Kind = kind
+			}
 			l.queued = append(l.queued, t)
 		}
 	}
@@ -115,7 +119,7 @@ func head(tasks []Pending) Pending { return slices.MinFunc(tasks, comparePending
 // more task fits in its quota.
 func (p *Policy) claimable(tg Target, req ClaimRequest) bool {
 	s, served := p.tenants[tg.Tenant]
-	if !served || slices.Contains(req.Exclude, tg) || p.cfg.Now().Before(p.backoff[tg.Tenant]) {
+	if !served || slices.Contains(req.Exclude, tg) || p.cfg.Now().Before(p.backoff[p.retryTarget(tg)]) {
 		return false
 	}
 	if s.Quota == 0 || p.running(tg.Tenant) < s.Quota {
@@ -127,7 +131,7 @@ func (p *Policy) claimable(tg Target, req ClaimRequest) bool {
 
 func (p *Policy) pendingOwner(tg Target) *podState {
 	if l := p.pending[tg]; l != nil && len(l.queued) > 0 {
-		return p.sharedPod(tg.Tenant, head(l.queued).Key)
+		return p.sharedPod(tg.Tenant, tg.Kind, head(l.queued).Key)
 	}
 	return nil
 }
@@ -168,6 +172,8 @@ func (p *Policy) claimAnswered(tg Target, t *Task, failed bool) {
 // ClaimRequest asks for a claim, with what the caller knows of the pods the
 // policy does not hold.
 type ClaimRequest struct {
+	Capacity  map[string]Capacity
+	Exhausted map[string]bool
 	// Tenants are the tenants that may be claimed from, in rotation order
 	// for claims no queued task orders.
 	Tenants []string
@@ -199,21 +205,30 @@ type ClaimRequest struct {
 // Otherwise the task stays queued upstream until a pod is ready or a running
 // task ends.
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
+	p.capacity = req.Capacity
 	p.livePods = req.LivePods
 	p.trimStarting()
 	ds := p.placeWaiting()
 	// A replacement that cannot take another tenant's reserved capacity
 	// must not prevent that tenant from claiming its own work.
-	replacing := len(p.waiting) > 0 && (p.cfg.MaxPods == 0 || p.mayTakePod(p.waiting[0].Tenant))
-	if replacing {
-		if !req.NoCapacity {
-			return append(ds, Acquire{})
+	replacing := map[string]bool{}
+	for _, ts := range p.waiting {
+		runtime := p.cfg.Routes[ts.Kind].Runtime
+		if replacing[runtime] || p.cfg.MaxPods > 0 && !p.mayTakePod(ts.Tenant) {
+			continue
 		}
-		if d := p.makeRoom(p.waiting[0].Tenant, req); d != nil {
+		replacing[runtime] = true
+		local := p.local(req, ts.Kind)
+		if !local.NoCapacity {
+			return append(ds, Acquire{Runtime: runtime})
+		}
+		if d := p.makeRoom(Target{ts.Tenant, ts.Kind}, local); d != nil {
 			return append(ds, d)
 		}
 	}
 	for _, tg := range p.claimOrder(req) {
+		runtime := p.cfg.Routes[tg.Kind].Runtime
+		req := p.local(req, tg.Kind)
 		if !p.claimable(tg, req) {
 			continue
 		}
@@ -226,18 +241,18 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if owner := p.pendingOwner(tg); owner != nil && owner.claim == nil && (owner.phase == PhaseRunning || take && owner.phase == PhaseLinger) {
 			pd = owner
 		}
-		if replacing && (pd == nil || pd.phase != PhaseRunning) {
+		if replacing[runtime] && (pd == nil || pd.phase != PhaseRunning) {
 			continue
 		}
-		if pd == nil && take && tg.Kind == KindPool {
-			pd = p.idlePod(tg.Tenant, nil)
+		if pd == nil && take && !p.clean(tg.Kind) {
+			pd = p.idlePod(tg.Tenant, tg.Kind, nil)
 		}
 		if pd == nil && take {
 			pd = p.warmPod(tg.Tenant, tg.Kind, nil)
 		}
 		// With the budget full, a lingering pod takes the claim: a task of
 		// its key runs on it; any other waits, and the pod is paused for it.
-		if pd == nil && take && p.full(req) {
+		if pd == nil && take && p.full(req, tg.Kind) {
 			pd = p.lingeringPod(tg)
 		}
 		list := p.pending[tg]
@@ -245,7 +260,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			// Without a key hint, a spare slot still permits a claim.
 			// A different key must wait for its own pod.
 			for _, candidate := range p.sortedPods() {
-				if candidate.tenant == tg.Tenant && candidate.phase == PhaseRunning && candidate.claim == nil && p.shared(candidate.key) && len(candidate.tasks) < p.cfg.TaskSlots {
+				if p.same(candidate.kind, tg.Kind) && candidate.tenant == tg.Tenant && candidate.phase == PhaseRunning && candidate.claim == nil && p.shared(candidate.key) && len(candidate.tasks) < p.cfg.TaskSlots {
 					pd = candidate
 					break
 				}
@@ -259,7 +274,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 				return append(ds, d)
 			}
 			if !req.NoCapacity {
-				return append(ds, Acquire{})
+				return append(ds, Acquire{Runtime: runtime})
 			}
 			continue
 		}
@@ -285,7 +300,7 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 	if p.probing(tg) || p.pending[tg] == nil {
 		return nil
 	}
-	return p.makeRoom(tg.Tenant, req)
+	return p.makeRoom(tg, req)
 }
 
 // makeRoom pauses a lingering pod, or else deletes an idle pod, for a
@@ -297,18 +312,24 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 // highest (fair order's last), then the one idle longest. The lingering
 // pod paused is the one whose linger ends first. The pod that
 // starts in its room counts for the tenant. Nil when nothing is to go.
-func (p *Policy) makeRoom(tenant string, req ClaimRequest) Decision {
-	if !p.full(req) || req.Starting > len(p.startingFor) || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
+func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
+	starting := 0
+	for _, t := range p.startingFor {
+		if p.same(t.Kind, tg.Kind) {
+			starting++
+		}
+	}
+	if !p.full(req, tg.Kind) || req.Starting > starting || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
 		return nil
 	}
 	var linger *podState
 	for _, pd := range p.sortedPods() {
-		if pd.phase == PhaseLinger && pd.claim == nil && (linger == nil || pd.until.Before(linger.until)) {
+		if p.same(pd.kind, tg.Kind) && pd.phase == PhaseLinger && pd.claim == nil && (linger == nil || pd.until.Before(linger.until)) {
 			linger = pd
 		}
 	}
 	if linger != nil {
-		p.startingFor = append(p.startingFor, tenant)
+		p.startingFor = append(p.startingFor, tg)
 		return p.hold(linger, p.cfg.Now(), "")
 	}
 	g := p.guarantees()
@@ -326,7 +347,7 @@ func (p *Policy) makeRoom(tenant string, req ClaimRequest) Decision {
 	}
 	var best *podState
 	for _, pd := range p.sortedPods() {
-		if pd.phase == PhaseIdle && pd.claim == nil && (best == nil || goesFirst(pd, best)) {
+		if p.same(pd.kind, tg.Kind) && pd.phase == PhaseIdle && pd.claim == nil && (best == nil || goesFirst(pd, best)) {
 			best = pd
 		}
 	}
@@ -334,17 +355,17 @@ func (p *Policy) makeRoom(tenant string, req ClaimRequest) Decision {
 		return nil
 	}
 	d := p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
-	p.startingFor = append(p.startingFor, tenant)
+	p.startingFor = append(p.startingFor, tg)
 	return d
 }
 
 // full reports whether the budget has no room for another pod: by the
 // policy's count, or the pool's when it keeps the budget.
-func (p *Policy) full(req ClaimRequest) bool {
+func (p *Policy) full(req ClaimRequest, k Kind) bool {
 	if p.cfg.MaxPods == 0 {
 		return req.NoCapacity
 	}
-	return !p.room()
+	return !p.hasRoom(k)
 }
 
 // lingeringPod is a lingering pod of the target no claim was made against,
@@ -412,9 +433,9 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 	delete(p.inFlight, id)
 	r.pod.claim = nil
 	if failed {
-		p.backoff[r.target.Tenant] = p.cfg.Now().Add(p.cfg.Backoff)
+		p.backoff[p.retryTarget(r.target)] = p.cfg.Now().Add(p.cfg.Backoff)
 	} else {
-		delete(p.backoff, r.target.Tenant)
+		delete(p.backoff, p.retryTarget(r.target))
 	}
 	p.claimAnswered(r.target, t, failed)
 	closed := ClaimClosed{Claim: id, Pod: r.pod.id}
@@ -445,20 +466,31 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 	for _, r := range p.inFlight {
 		inFlight[r.target]++
 	}
-	n := len(p.waiting)
+	if len(kinds) == 0 {
+		return 0
+	}
+	n := 0
+	for _, ts := range p.waiting {
+		if p.same(ts.Kind, kinds[0]) {
+			n++
+		}
+	}
 	for _, t := range tenants {
 		s, served := p.tenants[t]
-		if !served || p.cfg.Now().Before(p.backoff[t]) {
+		if !served {
 			continue
 		}
 		queued := 0
 		seen := map[string]bool{}
 		for _, pd := range p.pods {
-			if pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
+			if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
 				seen[pd.key] = true
 			}
 		}
 		for _, k := range kinds {
+			if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
+				continue
+			}
 			if l := p.pending[Target{t, k}]; l != nil {
 				// A burst for one shared key needs at most one new pod.
 				n := 0
@@ -472,8 +504,8 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 					n++
 				}
 				n = max(n-inFlight[Target{t, k}], 0)
-				if k == KindPool {
-					n = max(n-p.idlePods(t), 0)
+				if !p.clean(k) {
+					n = max(n-p.idlePods(t, k), 0)
 				}
 				queued += n
 			}
@@ -484,7 +516,7 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 		n += queued
 	}
 	for _, pd := range p.pods {
-		if pd.phase == PhaseWarm && pd.claim == nil {
+		if pd.phase == PhaseWarm && p.matches(pd.id, kinds[0]) && pd.claim == nil {
 			n--
 		}
 	}
@@ -492,10 +524,10 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 }
 
 // idlePods counts a tenant's idle pods no claim was made against.
-func (p *Policy) idlePods(tenant string) int {
+func (p *Policy) idlePods(tenant string, k Kind) int {
 	n := 0
 	for _, pd := range p.pods {
-		if pd.phase == PhaseIdle && pd.tenant == tenant && pd.claim == nil {
+		if p.same(pd.kind, k) && pd.phase == PhaseIdle && pd.tenant == tenant && pd.claim == nil {
 			n++
 		}
 	}

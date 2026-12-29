@@ -96,9 +96,31 @@ func (m *Manager) inventory(view core.View) Inventory {
 	t := m.core.Timings()
 	inv.Timings = Timings{DispatchTick: Timing(t.DispatchTick), PendingRead: Timing(t.PendingRead), Claim: Timing(t.Claim),
 		RecordWrite: Timing(t.RecordWrite)}
+	for _, p := range m.cfg.Pools {
+		inv.Pools = append(inv.Pools, RuntimeInventory{Runtime: p.Runtime, WarmTarget: p.Warm, Max: p.Max})
+	}
+	if len(inv.Pools) > 0 {
+		inv.LivePods = 0
+	}
 	for _, sp := range pods {
 		pv := view.Pods[sp.ID]
-		info := PodInfo{ID: sp.ID, Name: sp.Name, Phase: podPhase(sp, pv), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen}
+		info := PodInfo{Runtime: sp.Runtime, ID: sp.ID, Name: sp.Name, Phase: podPhase(sp, pv), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen}
+		for i := range inv.Pools {
+			pool := &inv.Pools[i]
+			if pool.Runtime != sp.Runtime {
+				continue
+			}
+			if sp.State != core.PodLost && sp.State != core.PodPaused {
+				pool.Live++
+				inv.LivePods++
+			}
+			if info.Phase == PodWarm {
+				pool.Warm++
+			}
+			if info.Phase == PodStarting {
+				pool.Starting++
+			}
+		}
 		switch info.Phase {
 		case PodWarm:
 			inv.Warm++

@@ -88,7 +88,7 @@ func TestASimulatedPodRunsItsTaskAndReportsIt(t *testing.T) {
 	defer cancel()
 	go p.Run(ctx)
 
-	id, err := p.Acquire(ctx)
+	id, err := p.Acquire(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func TestAtAFailRateOfOneASimulatedTaskFailsWithinItsDurations(t *testing.T) {
 	defer cancel()
 	go p.Run(ctx)
 
-	id, err := p.Acquire(ctx)
+	id, err := p.Acquire(ctx, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,11 +167,11 @@ func TestAtAFailRateOfOneASimulatedTaskFailsWithinItsDurations(t *testing.T) {
 
 func TestAHandedBackPodIsReplacedByANewOne(t *testing.T) {
 	p := devpods.New(devpods.Config{Pods: 1, StartTime: time.Hour}, &fakeCore{}, fakeSource{}, multica.NewClient("http://127.0.0.1:1", "x", "d", nil))
-	id, err := p.Acquire(context.Background())
+	id, err := p.Acquire(context.Background(), "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Acquire(context.Background()); err != core.ErrNoCapacity {
+	if _, err := p.Acquire(context.Background(), ""); err != core.ErrNoCapacity {
 		t.Fatalf("a second acquire of the only pod: %v", err)
 	}
 	_ = p.HandBack(context.Background(), id, core.HandBack{Reason: "done"})

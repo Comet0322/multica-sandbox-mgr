@@ -147,3 +147,26 @@ func TestLoadSettingsReadsThePodOwner(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceFencing(t *testing.T) {
+	env := baseEnv()
+	env["SANDBOX_SERVICE_URL"] = "http://service"
+	env["SANDBOX_SERVICE_KEY"] = "client-key"
+	check := func(want bool) {
+		t.Helper()
+		s, err := loadSettings(envLookup(env))
+		if err != nil || s.config.Remote.Fenced != want {
+			t.Fatalf("want fencing %v: %v", want, err)
+		}
+	}
+	check(false)
+	env["SANDBOX_SERVICE_FENCING"] = "required"
+	check(true)
+	delete(env, "SANDBOX_SERVICE_FENCING")
+	env["SANDBOX_POOLS"] = `[{"runtime":"multica","warm":1,"max":1,"daemons":[{"id":"pool","name":"Pool","reuse":"pool"}]}]`
+	check(true)
+	env["SANDBOX_SERVICE_FENCING"] = "off"
+	if _, err := loadSettings(envLookup(env)); err == nil {
+		t.Fatal("explicit downgrade accepted")
+	}
+}

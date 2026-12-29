@@ -26,7 +26,7 @@ type decision struct {
 type authorize func(context.Context, string, string) (decision, error)
 
 type task struct {
-	Token   string    `json:"token"`
+	Grant   string    `json:"token"`
 	TaskID  string    `json:"task_id"`
 	Subject string    `json:"subject"`
 	Expires time.Time `json:"expires_at"`
@@ -43,9 +43,9 @@ func fixture(raw string) authorize {
 	if dec.Decode(&tasks) != nil || dec.Decode(new(any)) != io.EOF || len(tasks) == 0 {
 		return nil
 	}
-	byToken := make(map[string]task)
+	byGrant := make(map[string]task)
 	for _, t := range tasks {
-		if !bearer.MatchString(t.Token) || byToken[t.Token].Token != "" ||
+		if !bearer.MatchString(t.Grant) || byGrant[t.Grant].Grant != "" ||
 			!id.MatchString(t.TaskID) || !id.MatchString(t.Subject) || t.Expires.IsZero() {
 			return nil
 		}
@@ -54,15 +54,15 @@ func fixture(raw string) authorize {
 				return nil
 			}
 		}
-		byToken[t.Token] = t
+		byGrant[t.Grant] = t
 	}
 	for _, t := range tasks {
-		if byToken[t.TaskID].Token != "" || byToken[t.Subject].Token != "" {
+		if byGrant[t.TaskID].Grant != "" || byGrant[t.Subject].Grant != "" {
 			return nil
 		}
 	}
-	return func(_ context.Context, token, server string) (decision, error) {
-		t, ok := byToken[token]
+	return func(_ context.Context, grant, server string) (decision, error) {
+		t, ok := byGrant[grant]
 		if !ok || !time.Now().Before(t.Expires) {
 			return decision{}, nil
 		}
@@ -100,8 +100,8 @@ func handler(check authorize) http.Handler {
 			w.WriteHeader(405)
 			return
 		}
-		scheme, token, _ := strings.Cut(r.Header.Get("Authorization"), " ")
-		if len(r.Header.Values("Authorization")) != 1 || !strings.EqualFold(scheme, "Bearer") || !bearer.MatchString(token) {
+		scheme, grant, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if len(r.Header.Values("Authorization")) != 1 || !strings.EqualFold(scheme, "Bearer") || !bearer.MatchString(grant) {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(401)
 			return
@@ -120,14 +120,14 @@ func handler(check authorize) http.Handler {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		defer cancel()
-		d, err := check(ctx, token, server)
+		d, err := check(ctx, grant, server)
 		switch {
 		case err != nil || ctx.Err() != nil:
 			w.WriteHeader(503)
 		case d == (decision{}):
 			w.Header().Set("WWW-Authenticate", "Bearer")
 			w.WriteHeader(401)
-		case !id.MatchString(d.TaskID) || !id.MatchString(d.Subject) || d.TaskID == token || d.Subject == token:
+		case !id.MatchString(d.TaskID) || !id.MatchString(d.Subject) || d.TaskID == grant || d.Subject == grant:
 			w.WriteHeader(503)
 		case !d.Allowed:
 			w.WriteHeader(403)

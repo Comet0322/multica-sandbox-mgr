@@ -75,6 +75,8 @@ type Backend interface {
 	ReposRoute(podID, workspaceID string) (*Route, bool)
 	// RuntimeServed reports whether a served workspace owns the runtime.
 	RuntimeServed(runtimeID string) bool
+	// RestoredSkillWorkspace identifies a handed claim awaiting registration.
+	RestoredSkillWorkspace(podID, taskID, runtimeID string) (string, bool)
 	// ModelsReported takes a pod's model list report once Multica took it.
 	ModelsReported(runtimeID string, report []byte)
 	// TaskRoute is the route for a pod's report on a task, when the task is
@@ -373,6 +375,20 @@ func (a *DaemonAPI) serveAgentAPI(w http.ResponseWriter, r *http.Request, podID 
 
 func (a *DaemonAPI) serveRuntimeScoped(w http.ResponseWriter, r *http.Request, podID string, parts []string) {
 	if !a.cfg.Backend.RuntimeServed(parts[1]) {
+		// A change of leader can split the claim response from the daemon's
+		// first request. Only that handed task may resolve its skills early.
+		if r.Method == http.MethodPost && len(parts) == 6 && parts[2] == "tasks" &&
+			parts[4] == "skill-bundles" && parts[5] == "resolve" && r.URL.RawPath == "" && r.URL.RawQuery == "" {
+			if ws, ok := a.cfg.Backend.RestoredSkillWorkspace(podID, parts[3], parts[1]); ok {
+				if values := r.Header.Values("X-Workspace-ID"); len(values) > 0 && (len(values) != 1 || values[0] != ws) {
+					a.refuse(w, r, podID, "workspace does not match handed task")
+					return
+				}
+				r.Header.Set("X-Workspace-ID", ws)
+				a.serveTask(w, r, podID, parts[3], parts[4])
+				return
+			}
+		}
 		http.Error(w, "runtime not found", http.StatusNotFound)
 		return
 	}

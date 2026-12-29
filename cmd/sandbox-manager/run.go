@@ -241,6 +241,20 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		fail("SANDBOX_RUNTIMES: %v", err)
 	}
 	s.config.Runtimes = kinds
+	if raw := getenv("SANDBOX_POOLS"); raw != "" {
+		if getenv("SANDBOX_SERVICE_URL") == "" {
+			fail("SANDBOX_POOLS requires SANDBOX_SERVICE_URL")
+		}
+		for _, key := range []string{"SANDBOX_RUNTIMES", "SANDBOX_SERVICE_RUNTIME", "SANDBOX_WARM_PODS", "SANDBOX_MAX_PODS", "SANDBOX_MANAGER_NAME", "SANDBOX_MANAGER_DEVICE_NAME", "SANDBOX_MANAGER_CLEAN_NAME", "SANDBOX_MANAGER_CLEAN_DEVICE_NAME"} {
+			if getenv(key) != "" {
+				fail("SANDBOX_POOLS replaces %s", key)
+			}
+		}
+		s.config.Pools, err = manager.ParsePools(raw)
+		if err != nil {
+			fail("SANDBOX_POOLS: %v", err)
+		}
+	}
 	// The overrides file is read on every sync, so an edited file applies
 	// without a restart; its problems are reported, never fatal.
 	if path := getenv("SANDBOX_WORKSPACE_OVERRIDES_FILE"); path != "" {
@@ -265,6 +279,10 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 			fail("SANDBOX_WARM_PODS must be at least 1: the manager learns each workspace's runtimes from a pod's daemon")
 		}
 	}
+	fencing := getenv("SANDBOX_SERVICE_FENCING")
+	if fencing != "" && (fencing != "required" || getenv("SANDBOX_SERVICE_URL") == "") {
+		fail("SANDBOX_SERVICE_FENCING must be required with SANDBOX_SERVICE_URL or left unset")
+	}
 	if url := getenv("SANDBOX_SERVICE_URL"); url != "" {
 		// Pods come from the sandbox service: each pod is a sandbox there,
 		// of a runtime that starts the daemon when bound, with the pod token
@@ -277,7 +295,7 @@ func loadSettings(getenv func(string) string) (managerSettings, error) {
 		if runtime == "" {
 			runtime = "multica"
 		}
-		s.config.Remote = &sandbox.RemoteConfig{URL: strings.TrimRight(url, "/"), ServiceTicket: key, Runtime: runtime,
+		s.config.Remote = &sandbox.RemoteConfig{Fenced: fencing == "required" || len(s.config.Pools) > 0, URL: strings.TrimRight(url, "/"), ServiceTicket: key, Runtime: runtime,
 			Instance: getenv("SANDBOX_SERVICE_INSTANCE"), MaxPods: whole("SANDBOX_MAX_PODS"), WarmPods: warm,
 			StartTimeout: duration("SANDBOX_POD_START_TIMEOUT")}
 	} else if getenv("SANDBOX_POD_TEMPLATE") == "" {
@@ -329,6 +347,10 @@ func runManager(ctx context.Context, log *slog.Logger, s managerSettings) error 
 	}
 	defer db.Close()
 	s.config.Store = db
+	if s.config.Remote != nil {
+		s.config.Remote.Journal = db
+		s.config.Remote.LeaderTerm = db.LeaderTerm
+	}
 	// Range and URL checks of the manager itself run here, before anything
 	// listens.
 	m, err := manager.New(s.config, log)
@@ -361,6 +383,8 @@ const defaultDrain = 5 * time.Second
 // recordStore is the dispatch record's database as the command line uses
 // it, with the leadership it holds.
 type recordStore interface {
+	sandbox.CreateJournal
+	LeaderTerm() int64
 	core.Store
 	manager.Elector
 	PruneLoop(ctx context.Context)

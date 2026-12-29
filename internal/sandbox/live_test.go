@@ -59,3 +59,29 @@ func TestLivePodsScopesPhysicalIdentityToThisManager(t *testing.T) {
 		})
 	}
 }
+
+func TestFleetCombinesLivePodUIDsAcrossRuntimes(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/live-pods" {
+			t.Errorf("unexpected %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"observedAt": time.Now(), "pods": json.RawMessage(`[{"sandboxId":"a","generation":1,"uid":"live-a"},{"sandboxId":"b","generation":2,"uid":"live-b"}]`)})
+	}))
+	defer srv.Close()
+	fleet := NewFleet()
+	for i, id := range []string{"a", "b"} {
+		cfg := newRemote(t, srv.URL, nil).cfg
+		cfg.Runtime = id
+		if err := fleet.Add(cfg); err != nil {
+			t.Fatal(err)
+		}
+		fleet.Member(id).pods[PodID(id)] = &remotePod{id: PodID(id), gen: i + 1, state: PodHeld}
+	}
+	fleet.Member("b").pods["snapshot"] = &remotePod{id: "snapshot", gen: 1, state: PodPaused}
+	got := fleet.LivePods(t.Context())
+	if got == nil || len(got.ByUID) != 2 || got.ByUID["live-a"] != "a" || got.ByUID["live-b"] != "b" {
+		t.Fatalf("combined view: %+v", got)
+	}
+}

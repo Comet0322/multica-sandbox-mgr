@@ -276,3 +276,14 @@ the namespace and waits until they are gone, archives the agents it created
 and deletes its workspaces and the database it created (kept with
 `KEEP=1`). The bot account and its
 token stay in Multica. The manager log stays in `E2E_STATE`.
+
+## Multiple service runtimes
+
+Use a dedicated v0.8.0 service client with `lifecycle_scope_key: sandbox-manager/instance` and the local kind manager database. The harness reads the test leader term for fenced cleanup. For the singleton scenarios against that client export `SANDBOX_SERVICE_FENCING=required`. For the dual check run
+`.claude/skills/verify-sandbox-manager/scripts/e2e.sh pools`. Both
+`multica` and `multica-locked` must be allowed for the client and reach
+the host manager on port 8796. This check adopts a running legacy task,
+checks both budgets in `state/pools.json`, dispatches on the locked runtime
+while the first is full and reassigns the same issue after restart.
+With the same prerequisites, add `E2E_DUAL_RUNTIME=1` to the
+`e2e.sh failover` command to kill the leader with a task on each runtime.

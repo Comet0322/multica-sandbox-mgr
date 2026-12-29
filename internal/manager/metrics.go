@@ -10,13 +10,16 @@ import (
 // issue. If there is a backlog only count pods serving a waiting workspace.
 func (m *Manager) supply(v *DispatchView) {
 	p := &v.Pool
-	waiting := map[string]bool{}
+	waiting := map[string]map[string]bool{}
 	for _, ws := range v.Workspaces {
 		for _, t := range ws.Tasks {
 			if t.State != TaskStarting && t.State != TaskQueued {
 				continue
 			}
-			waiting[ws.WorkspaceID] = true
+			if waiting[ws.WorkspaceID] == nil {
+				waiting[ws.WorkspaceID] = map[string]bool{}
+			}
+			waiting[ws.WorkspaceID][t.Kind] = true
 			p.Waiting++
 			if !t.Since.IsZero() {
 				p.OldestSeconds = max(p.OldestSeconds, v.At.Sub(t.Since).Seconds())
@@ -39,10 +42,13 @@ func (m *Manager) supply(v *DispatchView) {
 		}
 		available := false
 		for _, ws := range v.Workspaces {
-			if ws.Draining || len(waiting) > 0 && !waiting[ws.WorkspaceID] || pod.WorkspaceID != "" && pod.WorkspaceID != ws.WorkspaceID {
+			if ws.Draining || len(waiting) > 0 && waiting[ws.WorkspaceID] == nil || pod.WorkspaceID != "" && pod.WorkspaceID != ws.WorkspaceID {
 				continue
 			}
 			for _, kind := range m.cfg.Runtimes {
+				if len(m.cfg.Pools) > 0 && len(waiting) > 0 && !waiting[ws.WorkspaceID][string(kind)] {
+					continue
+				}
 				if m.real.CanClaim(pod.ID, ws.WorkspaceID, kind) {
 					available = true
 					break

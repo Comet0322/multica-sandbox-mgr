@@ -17,6 +17,22 @@ func (c *Core) Owns(podID, taskID string) bool {
 	return l != nil && l.PodID == podID && l.pod != nil && c.held[podID] == l.pod
 }
 
+// RestoredHandoff returns the original claim only while the same incarnation
+// holds the restored lease and its task has not yet reported start.
+func (c *Core) RestoredHandoff(podID, taskID string, generation int) (Task, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	l := c.leases[taskID]
+	if l == nil || !l.restored || l.State != TaskHanded || l.PodID != podID ||
+		l.pod == nil || c.held[podID] != l.pod || generation <= 0 || generation != l.HandedGeneration {
+		return Task{}, false
+	}
+	if !c.policy.OwnsHandoff(podID, l.Task.Task) {
+		return Task{}, false
+	}
+	return l.Task, true
+}
+
 // TaskEnded tells the core the pod reported a task's end, and the upstream
 // took it. The task's lease ends, provided the task is still the pod's.
 func (c *Core) TaskEnded(podID, taskID, reason string) {

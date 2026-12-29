@@ -133,6 +133,7 @@ const (
 
 // DispatchTask is one task of a workspace.
 type DispatchTask struct {
+	Kind  string `json:"kind,omitempty"`
 	ID    string `json:"id"`
 	State string `json:"state"`
 	// Priority is the server's priority, for a queued task.
@@ -191,11 +192,11 @@ func (m *Manager) dispatch(view core.View) DispatchView {
 	tasks := map[string][]DispatchTask{}
 	for tenant, queued := range view.Queued {
 		for _, q := range queued {
-			tasks[tenant] = append(tasks[tenant], DispatchTask{ID: q.ID, State: TaskQueued, Priority: q.Priority, Since: q.CreatedAt.UTC()})
+			tasks[tenant] = append(tasks[tenant], DispatchTask{Kind: string(q.Kind), ID: q.ID, State: TaskQueued, Priority: q.Priority, Since: q.CreatedAt.UTC()})
 		}
 	}
 	for _, c := range view.Claimed {
-		tasks[c.Tenant] = append(tasks[c.Tenant], DispatchTask{ID: c.ID, State: TaskStarting, Since: c.ClaimedAt.UTC(), PodID: c.PodID, Initiator: c.Email})
+		tasks[c.Tenant] = append(tasks[c.Tenant], DispatchTask{Kind: string(c.Kind), ID: c.ID, State: TaskStarting, Since: c.ClaimedAt.UTC(), PodID: c.PodID, Initiator: c.Email})
 	}
 	leases := m.core.Leases()
 	ended := map[string][]DispatchTask{}

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"slices"
@@ -18,13 +19,13 @@ import (
 // claim among them, nil when there is none, and whether the policy asked for
 // a pod to be acquired. A task placed on a pod is announced to that pod.
 // Callers hold c.mu, and settle once they release it.
-func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire bool) {
+func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire *policy.Acquire) {
 	for _, d := range ds {
 		switch d := d.(type) {
 		case policy.Claim:
 			claim = &d
 		case policy.Acquire:
-			acquire = true
+			acquire = &d
 		case policy.ClaimClosed:
 			// A closed claim held nothing on the pool's side.
 		case policy.Place:
@@ -85,13 +86,13 @@ func placeOn(t *TaskRow, pod string) {
 // record says so before the pod gets it; nil when none is placed there. The
 // task stays placed here until the mark is written (see Next). A mark the
 // record has not taken yet is made again, from now. Callers hold c.mu.
-func (c *Core) markHandedLocked(pd *pod) *TaskRow {
+func (c *Core) markHandedLocked(pd *pod, generation int) *TaskRow {
 	if len(pd.queue) == 0 {
 		return nil
 	}
 	t := pd.queue[0]
-	if _, unwritten := c.dirtyTasks[t.ID]; t.State == TaskPlaced || unwritten {
-		t.State, t.StartedAt = TaskHanded, c.now()
+	if _, unwritten := c.dirtyTasks[t.ID]; t.State == TaskPlaced || unwritten || t.HandedGeneration != generation {
+		t.State, t.StartedAt, t.HandedGeneration = TaskHanded, c.now(), generation
 		c.saveTaskLocked(t)
 	}
 	return t
@@ -170,7 +171,14 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	c.mu.Lock()
 	c.healHeldLocked()
 	c.tickLocked()
-	c.pool.Want(c.policy.Wanted(c.servedLocked(claimable), c.cfg.Kinds))
+	groups := map[string][]policy.Kind{}
+	for _, k := range c.cfg.Kinds {
+		runtime := c.cfg.Routes[k].Runtime
+		groups[runtime] = append(groups[runtime], k)
+	}
+	for runtime, kinds := range groups {
+		c.pool.Want(runtime, c.policy.Wanted(c.servedLocked(claimable), kinds))
+	}
 	var holding []string
 	for _, pd := range c.held {
 		if len(pd.queue) > 0 {
@@ -234,24 +242,24 @@ func (c *Core) claimRound(ctx context.Context) {
 		return
 	}
 	var tried []policy.Target
-	noCapacity := false
+	exhausted := map[string]bool{}
 	for {
 		claimable := c.source.Claimable()
-		live, starting := c.livePods()
+		live, starting, capacity := c.livePods()
 		c.mu.Lock()
 		order := c.servedLocked(claimable)
 		claim, acquire := c.applyLocked(c.policy.RequestClaim(policy.ClaimRequest{
-			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: noCapacity,
+			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting,
 		}))
 		c.mu.Unlock()
 		c.settle(ctx)
 		if claim == nil {
-			if !acquire {
+			if acquire == nil {
 				return
 			}
-			if !c.acquire(ctx) {
-				noCapacity = true
+			if !c.acquire(ctx, acquire.Runtime) {
+				exhausted[acquire.Runtime] = true
 			}
 			continue
 		}
@@ -305,6 +313,8 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 			if l := c.leases[t.ID]; l != nil {
 				l.retry = true
 			}
+			// A replacement payload has not passed the pod's handoff checks.
+			t.HandedGeneration = 0
 			t.Payload = task.Payload
 			c.saveTaskLocked(t)
 		}
@@ -338,6 +348,11 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 // payload (the source's own rule, such as a runtime the claim names); a task
 // it refuses is neither marked handed nor leased, and nil is returned.
 func (c *Core) Next(ctx context.Context, podID string, takes func(payload json.RawMessage) bool) json.RawMessage {
+	return c.NextForGeneration(ctx, podID, 0, takes)
+}
+
+// NextForGeneration records the incarnation with the original durable handoff.
+func (c *Core) NextForGeneration(ctx context.Context, podID string, generation int, takes func(payload json.RawMessage) bool) json.RawMessage {
 	c.mu.Lock()
 	c.tickLocked()
 	next, again := c.nextLocked(podID)
@@ -352,20 +367,34 @@ func (c *Core) Next(ctx context.Context, podID string, takes func(payload json.R
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if t, a := c.nextLocked(podID); t != next || a != again {
+	if t, a := c.nextLocked(podID); t != next || a != again || !bytes.Equal(next.Payload, payload) {
 		return nil // changed meanwhile; the pod asks again
 	}
 	if again {
+		if next.HandedGeneration != 0 && next.HandedGeneration != generation {
+			return nil
+		}
+		if next.HandedGeneration != generation {
+			next.HandedGeneration = generation
+			c.saveTaskLocked(next)
+		}
+		if !c.waitTaskLocked(ctx, next.ID) {
+			return nil
+		}
+		if t, a := c.nextLocked(podID); t != next || !a || !bytes.Equal(t.Payload, payload) || t.HandedGeneration != generation {
+			return nil
+		}
 		c.leases[next.ID].retry = false
 		c.log.Info("task handed to its pod again", "pod_id", podID, "task_id", next.ID, "workspace_id", next.Tenant)
 		return next.Payload
 	}
-	marked := c.markHandedLocked(c.held[podID])
+	marked := c.markHandedLocked(c.held[podID], generation)
 	if !c.waitTaskLocked(ctx, marked.ID) {
 		return nil
 	}
 	pd := c.held[podID]
-	if pd == nil || len(pd.queue) == 0 || pd.queue[0] != marked || marked.State != TaskHanded {
+	if pd == nil || len(pd.queue) == 0 || pd.queue[0] != marked || marked.State != TaskHanded ||
+		marked.HandedGeneration != generation || !bytes.Equal(marked.Payload, payload) {
 		return nil
 	}
 	t := c.takeQueuedLocked(pd)

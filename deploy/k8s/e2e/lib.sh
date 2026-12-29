@@ -109,7 +109,18 @@ wait_for() {
 }
 
 # sbx METHOD PATH calls the sandbox service as the manager's client.
-sbx() { curl -fsS -X "$1" "$remote/v1$2" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"; }
+sbx() {
+	local path=$2 term runtime
+	local -a headers=()
+	if [ "$1" = DELETE ] && [ "${SANDBOX_SERVICE_FENCING:-}" = required ]; then
+		# Fault injection and teardown use this run's own term and instance.
+		term=$(pg -d "$run_db" -c "SELECT generation FROM leader WHERE name='manager'" </dev/null) || return 1
+		runtime=$(sbx GET "$path" | jq -er '.extensions.runtime') || return 1
+		headers=(-H "X-Sandbox-Term: $term" -H "X-Sandbox-Scope: e2e-$run" -H "X-Sandbox-Runtime: $runtime")
+		path=/fenced$path
+	fi
+	curl -fsS -X "$1" "$remote/v1$path" "${headers[@]}" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"
+}
 # run_sandboxes prints this run's sandboxes in the sandbox service: ID and state.
 run_sandboxes() {
 	local filter

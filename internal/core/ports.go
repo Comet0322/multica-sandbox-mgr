@@ -124,6 +124,9 @@ type TaskRow struct {
 	// while it waits for a pod.
 	PodID string
 	State TaskState
+	// HandedGeneration identifies the pod incarnation that received the claim.
+	// Zero means the pool or the previous manager did not record one.
+	HandedGeneration int
 	// ClaimedAt is when the task was claimed, StartedAt when its pod was
 	// first handed it, EndedAt when it ended and EndReason why.
 	ClaimedAt, StartedAt, EndedAt time.Time
@@ -164,7 +167,8 @@ func (s PodState) Holds() bool {
 
 // PodInfo is one pod as its Pool reports it.
 type PodInfo struct {
-	ID string
+	Runtime string
+	ID      string
 	// Name is the pod's name, shown only.
 	Name      string
 	State     PodState
@@ -212,7 +216,7 @@ type HandBack struct {
 type Pool interface {
 	// Acquire takes a ready pod that served no one; ErrNoCapacity when the
 	// pool has none.
-	Acquire(ctx context.Context) (string, error)
+	Acquire(ctx context.Context, runtime string) (string, error)
 	// HandBack returns an acquired pod, which the Pool deletes, paused or
 	// not.
 	HandBack(ctx context.Context, pod string, why HandBack) error
@@ -238,7 +242,7 @@ type Pool interface {
 	Wake(pod string)
 	// Want says how many more ready pods the work in sight could take now,
 	// so the Pool has them ready when a claim asks.
-	Want(n int)
+	Want(runtime string, n int)
 	// Preferred reports whether a pod is preferred for new work: it can be
 	// woken at once.
 	Preferred(pod string) bool
@@ -253,7 +257,8 @@ type Pool interface {
 // HeldPod is a pod a previous run held, as the core asks the Pool to adopt
 // it.
 type HeldPod struct {
-	ID string
+	Runtime string
+	ID      string
 	// Tenant is the tenant the pod serves, empty while it is warm.
 	Tenant string
 	// Paused says the pod is held for a key, so paused.

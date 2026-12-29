@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +46,8 @@ type Service interface {
 
 // Core is what the pool asks and tells the core.
 type Core interface {
-	Next(ctx context.Context, pod string, takes func(payload json.RawMessage) bool) json.RawMessage
+	RestoredHandoff(pod, task string, generation int) (core.Task, bool)
+	NextForGeneration(ctx context.Context, pod string, generation int, takes func(payload json.RawMessage) bool) json.RawMessage
 	Owns(pod, task string) bool
 	TaskEnded(pod, task, reason string)
 	TaskRunning(pod, task string)
@@ -71,8 +74,9 @@ type Source interface {
 
 // Config configures a Pool.
 type Config struct {
-	Log *slog.Logger
-	Now func() time.Time
+	Routes map[policy.Kind]policy.Route
+	Log    *slog.Logger
+	Now    func() time.Time
 	// Service is the sandbox service the pods are reached through.
 	Service Service
 	// Client relays the pods' requests upstream.
@@ -134,8 +138,12 @@ func (n notifier) Lost(id sandbox.PodID, why string) { n.p.core.PodLost(string(i
 // What the core asks (core.Pool).
 
 // Acquire takes a ready pod that served no one from the sandbox service.
-func (p *Pool) Acquire(ctx context.Context) (string, error) {
-	id, err := p.svc.Create(ctx)
+func (p *Pool) Acquire(ctx context.Context, runtime string) (string, error) {
+	svc := p.svc
+	if f, ok := svc.(*sandbox.Fleet); ok {
+		svc = f.Member(runtime)
+	}
+	id, err := svc.Create(ctx)
 	if errors.Is(err, sandbox.ErrNoCapacity) {
 		return "", core.ErrNoCapacity
 	}
@@ -168,7 +176,7 @@ func (p *Pool) Resume(ctx context.Context, pod string) error {
 }
 
 func podInfo(sp sandbox.PodInfo) core.PodInfo {
-	return core.PodInfo{ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
+	return core.PodInfo{Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
 }
 
 // Pod reports one pod.
@@ -240,13 +248,19 @@ func (p *Pool) Tenants(pod string) []string {
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	ids := make([]sandbox.Held, 0, len(pods))
 	for _, pd := range pods {
-		ids = append(ids, sandbox.Held{ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
+		ids = append(ids, sandbox.Held{Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
 	}
 	return p.svc.Adopt(ctx, ids)
 }
 
 // Want passes on how many ready pods the work in sight could take.
-func (p *Pool) Want(n int) { p.svc.Want(n) }
+func (p *Pool) Want(runtime string, n int) {
+	if f, ok := p.svc.(*sandbox.Fleet); ok {
+		f.Member(runtime).Want(n)
+		return
+	}
+	p.svc.Want(n)
+}
 
 // Wake tells a pod over its wake socket that a task is placed on it.
 func (p *Pool) Wake(pod string) { p.api.WakePod(pod) }
@@ -310,6 +324,31 @@ func (b backend) ServedWorkspaces() []multica.WorkspaceRef { return b.p.source.T
 func (b backend) ServedWorkspace(id string) (string, bool) { return b.p.source.Served(id) }
 
 func (b backend) RuntimeServed(runtimeID string) bool { return b.p.source.RuntimeServed(runtimeID) }
+
+// RestoredSkillWorkspace checks the stored upstream claim, never the pod's
+// request body. A fresh claim had to pass the runtime and registration checks
+// in ClaimFor before the previous leader could hand it to the pod.
+func (b backend) RestoredSkillWorkspace(podID, taskID, runtimeID string) (string, bool) {
+	p := b.p
+	sp, ok := p.svc.Pod(sandbox.PodID(podID))
+	if !ok || sp.State != sandbox.PodHeld || runtimeID == "" || p.source.RuntimeGone(runtimeID) {
+		return "", false
+	}
+	task, ok := p.core.RestoredHandoff(podID, taskID, sp.Generation)
+	if !ok || task.Tenant == "" || (len(p.cfg.Routes) > 0 && p.cfg.Routes[task.Kind].Runtime != sp.Runtime) {
+		return "", false
+	}
+	t, err := multica.ParseClaimed(task.Payload)
+	if err != nil || t.ID != taskID || t.RuntimeID != runtimeID || t.Key() != task.Key || strings.ToLower(t.WorkspaceID) != task.Tenant {
+		return "", false
+	}
+	ws, ok := p.source.Served(task.Tenant)
+	if !ok || ws != task.Tenant {
+		return "", false
+	}
+	ids := p.source.RuntimeIDs(ws, task.Kind)
+	return ws, len(ids) == 0 || slices.Contains(ids, runtimeID)
+}
 
 // RegisterPod registers the pod's daemon for a workspace: the source
 // registers the workspace's runtimes upstream on the first pod's behalf and
@@ -388,16 +427,17 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 // run as held (one being paused, whose daemon still polls, or one whose
 // resumed incarnation the service has not reported yet) gets nothing.
 func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.RawMessage) bool) json.RawMessage {
-	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); !ok || sp.State != sandbox.PodHeld {
+	sp, ok := b.p.svc.Pod(sandbox.PodID(podID))
+	if !ok || sp.State != sandbox.PodHeld {
 		return nil
 	}
-	task := b.p.core.Next(ctx, podID, func(raw json.RawMessage) bool {
+	task := b.p.core.NextForGeneration(ctx, podID, sp.Generation, func(raw json.RawMessage) bool {
 		t, err := multica.ParseClaimed(raw)
 		if err != nil {
 			return false
 		}
 		ws, ok := b.p.source.RuntimeWorkspace(t.RuntimeID)
-		return ok && len(b.p.FilterRuntimes(podID, ws, []string{t.RuntimeID})) > 0 && takes(raw)
+		return ok && ws == strings.ToLower(t.WorkspaceID) && len(b.p.FilterRuntimes(podID, ws, []string{t.RuntimeID})) > 0 && takes(raw)
 	})
 	if task != nil {
 		b.p.markTask(ctx, podID, task)

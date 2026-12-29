@@ -116,8 +116,9 @@ func (s PodState) Holds() bool {
 
 // Held is a pod a previous run held, with whether it wanted it paused.
 type Held struct {
-	ID     PodID
-	Paused bool
+	Runtime string
+	ID      PodID
+	Paused  bool
 }
 
 // DefaultLostRetention is how long a lost pod stays listed before it is pruned.
@@ -125,6 +126,7 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
+	Runtime string
 	// Registering is true only once the prior incarnation was confirmed
 	// paused and a resume was requested. Generation then identifies the
 	// successor, which may register before the next running listing.
