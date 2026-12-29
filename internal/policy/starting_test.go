@@ -262,6 +262,63 @@ func TestReturningLenderWithSharedIssue(t *testing.T) {
 				{do: requestKinds(full(3), poolOnly, nil, "d", "a", "b"), want: []string{"delete x (idle, its room taken for queued work)"}},
 				{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
 				{do: requestKinds(pool{live: 3, starting: 1, noCapacity: true}, poolOnly, nil, "d", "a", "b")},
+				{do: requestKinds(pool{live: 3}, poolOnly, nil, "d", "a", "b"), want: []string{"acquire"}},
+				{do: acquired("new", "d")},
+				{do: requestKinds(full(3), poolOnly, nil, "d", "a", "b"), want: []string{"claim d/pool id=4 pod=new"}},
+				{do: requestKinds(full(3), poolOnly, nil, "d", "a", "b")},
+				{do: claimed(4, poolTask("d1", "d", "issue:1")), want: []string{"place d1 pod=new"}},
+				{do: requestKinds(full(3), poolOnly, nil, "d", "a", "b"), want: []string{"claim d/pool id=5 pod=new"}},
 			}),
 	}})
+}
+
+func TestReplacementAcrossKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name, secondKey        string
+		separate, secondDelete bool
+	}{
+		{"siblings on one runtime", "issue:1", false, false},
+		{"distinct issues on one runtime", "issue:2", false, true},
+		{"same issue on separate runtimes", "issue:1", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := policy.Config{MaxPods: 2, TaskSlots: 2, SharedKey: func(k string) bool { return k != "" }}
+			req := policy.ClaimRequest{Tenants: []string{"d", "b", "a"}, Kinds: []policy.Kind{policy.KindClean, policy.KindPool}, LivePods: 2, NoCapacity: true}
+			idleKind := policy.KindPool
+			if tc.separate {
+				idleKind = "x-pool"
+				cfg.Routes = map[policy.Kind]policy.Route{idleKind: {Runtime: "x", Max: 1}, policy.KindClean: {Runtime: "x", Max: 1, Clean: true}, policy.KindPool: {Runtime: "y", Max: 1}}
+				cfg.Runtime = func(id string) string { return id }
+				req.Capacity = map[string]policy.Capacity{"x": {Live: 1}, "y": {Live: 1}}
+				req.Exhausted = map[string]bool{"x": true, "y": true}
+			}
+			p, err := policy.New(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			setup(tenant("a", plain), tenant("b", plain), tenant("d", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))(p)
+			p.PodRestored("x", policy.PodInfo{Tenant: "a", Kind: idleKind, Phase: policy.PhaseIdle})
+			p.PodRestored("y", policy.PodInfo{Tenant: "a", Kind: policy.KindPool, Phase: policy.PhaseIdle})
+			first, second := queued("d1", 0, time.Minute), queued("d2", 0, 0)
+			first.Key, second.Key = "issue:1", tc.secondKey
+			p.PendingChanged("d", policy.KindClean, []policy.Pending{first})
+			p.PendingChanged("d", policy.KindPool, []policy.Pending{second})
+			p.PendingChanged("b", policy.KindPool, []policy.Pending{queued("b1", 0, 0)})
+			if ds := p.RequestClaim(req); len(ds) != 1 || ds[0] != (policy.Delete{Pod: "x", Reason: "idle, its room taken for queued work"}) {
+				t.Fatalf("first: %v", ds)
+			}
+			req.Starting = 1
+			if tc.separate {
+				req.Capacity["x"] = policy.Capacity{Live: 1, Starting: 1}
+			}
+			ds := p.RequestClaim(req)
+			if tc.secondDelete {
+				if len(ds) != 1 || ds[0] != (policy.Delete{Pod: "y", Reason: "idle, its room taken for queued work"}) {
+					t.Fatalf("second: %v", ds)
+				}
+			} else if len(ds) > 0 {
+				t.Fatalf("duplicate: %v", ds)
+			}
+		})
+	}
 }

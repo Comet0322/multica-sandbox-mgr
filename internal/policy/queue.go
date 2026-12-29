@@ -143,7 +143,13 @@ func (p *Policy) claimSent(tg Target) {
 	if l == nil {
 		return
 	}
-	if p.claimsFor(tg) > len(l.queued) {
+	n := 0
+	for _, r := range p.inFlight {
+		if r.target == tg {
+			n++
+		}
+	}
+	if n > len(l.queued) {
 		l.probed = true
 	}
 }
@@ -309,30 +315,27 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	starting, assigned := 0, 0
 	for _, t := range p.startingFor {
-		if t == tg {
-			assigned++
-		}
 		if p.same(t.Kind, tg.Kind) {
 			starting++
-		}
-	}
-	if !p.full(req, tg.Kind) || req.Starting > starting || req.Starting >= p.Wanted(req.Tenants, req.Kinds) {
-		return nil
-	}
-	// Wanted covers the whole runtime. A different tenant's backlog
-	// must not cause another retirement for a task already covered.
-	if assigned > 0 {
-		need := p.queuedWanted(tg.Tenant, []Kind{tg.Kind}, map[Target]int{tg: p.claimsFor(tg)})
-		for _, ts := range p.waiting {
-			if ts.Tenant == tg.Tenant && ts.Kind == tg.Kind {
-				need++
+			if t.Tenant == tg.Tenant {
+				assigned++
 			}
 		}
-		// A ready replacement leaves Starting before PodAcquired clears
-		// its debit. Try Acquire first, then retry if the pool is empty.
-		if assigned >= need && (!req.NoCapacity || req.Starting >= need) {
-			return nil
-		}
+	}
+	if !p.full(req, tg.Kind) || req.Starting > starting {
+		return nil
+	}
+	// Kinds on one runtime can share an issue owner. Count their demand
+	// together, without letting another tenant's backlog justify a second
+	// retirement for work already covered.
+	total, need := p.wanted(req.Tenants, req.Kinds, tg.Tenant)
+	if req.Starting >= total || need == 0 {
+		return nil
+	}
+	// Ready replacements leave Starting before PodAcquired clears their
+	// debits. Try Acquire first, then retry if the pool is empty.
+	if assigned >= need && (!req.NoCapacity || req.Starting >= need) {
+		return nil
 	}
 	var linger *podState
 	for _, pd := range p.sortedPods() {
@@ -415,17 +418,13 @@ func (p *Policy) probing(tg Target) bool {
 	if l == nil {
 		return false
 	}
-	return len(l.queued) <= p.claimsFor(tg)
-}
-
-func (p *Policy) claimsFor(tg Target) int {
 	inFlight := 0
 	for _, r := range p.inFlight {
 		if r.target == tg {
 			inFlight++
 		}
 	}
-	return inFlight
+	return len(l.queued) <= inFlight
 }
 
 // ClaimReturned records a claim's outcome: the task it returned, nil when it
@@ -478,71 +477,77 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 // task of a key with a held pod resumes that pod instead, which the pending
 // list does not tell, so this may ask for more than is used.
 func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
+	total, _ := p.wanted(tenants, kinds, "")
+	return total
+}
+
+// wanted also reports one tenant's demand before subtracting unassigned
+// warm pods. The caller supplies the kinds sharing one runtime.
+func (p *Policy) wanted(tenants []string, kinds []Kind, tenant string) (total, need int) {
 	inFlight := map[Target]int{}
 	for _, r := range p.inFlight {
 		inFlight[r.target]++
 	}
 	if len(kinds) == 0 {
-		return 0
+		return 0, 0
 	}
-	n := 0
 	for _, ts := range p.waiting {
 		if p.same(ts.Kind, kinds[0]) {
-			n++
+			total++
+			if ts.Tenant == tenant {
+				need++
+			}
 		}
 	}
 	for _, t := range tenants {
-		n += p.queuedWanted(t, kinds, inFlight)
+		s, served := p.tenants[t]
+		if !served {
+			continue
+		}
+		queued := 0
+		seen := map[string]bool{}
+		for _, pd := range p.pods {
+			if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
+				seen[pd.key] = true
+			}
+		}
+		for _, k := range kinds {
+			if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
+				continue
+			}
+			if l := p.pending[Target{t, k}]; l != nil {
+				// A burst for one shared key needs at most one new pod.
+				n := 0
+				for _, q := range l.queued {
+					if p.shared(q.Key) {
+						if seen[q.Key] {
+							continue
+						}
+						seen[q.Key] = true
+					}
+					n++
+				}
+				n = max(n-inFlight[Target{t, k}], 0)
+				if !p.clean(k) {
+					n = max(n-p.idlePods(t, k), 0)
+				}
+				queued += n
+			}
+		}
+		if s.Quota > 0 {
+			queued = min(queued, max(s.Quota-p.running(t), 0))
+		}
+		total += queued
+		if t == tenant {
+			need += queued
+		}
 	}
 	for _, pd := range p.pods {
 		if pd.phase == PhaseWarm && p.matches(pd.id, kinds[0]) && pd.claim == nil {
-			n--
+			total--
 		}
 	}
-	return max(n, 0)
-}
-
-// queuedWanted counts the additional pods one tenant can use on this
-// runtime. Room for a single target follows the same key and quota rules.
-func (p *Policy) queuedWanted(t string, kinds []Kind, inFlight map[Target]int) int {
-	s, served := p.tenants[t]
-	if !served {
-		return 0
-	}
-	queued := 0
-	seen := map[string]bool{}
-	for _, pd := range p.pods {
-		if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
-			seen[pd.key] = true
-		}
-	}
-	for _, k := range kinds {
-		if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
-			continue
-		}
-		if l := p.pending[Target{t, k}]; l != nil {
-			// A burst for one shared key needs at most one new pod.
-			n := 0
-			for _, q := range l.queued {
-				if p.shared(q.Key) {
-					if seen[q.Key] {
-						continue
-					}
-					seen[q.Key] = true
-				}
-				n++
-			}
-			n = max(n-inFlight[Target{t, k}], 0)
-			if !p.clean(k) {
-				n = max(n-p.idlePods(t, k), 0)
-			}
-			queued += n
-		}
-	}
-	if s.Quota > 0 {
-		queued = min(queued, max(s.Quota-p.running(t), 0))
-	}
-	return queued
+	return max(total, 0), need
 }
 
 // idlePods counts a tenant's idle pods no claim was made against.
