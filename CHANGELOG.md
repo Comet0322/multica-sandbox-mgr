@@ -48,14 +48,22 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Migration 00005 records the sandbox generation at task handoff. A
   replacement leader can resolve skills for that exact handed task while
   the daemon registers again. Earlier rows still require registration.
-- Compatibility checks use Multica v0.11.0 and sandbox-service v0.6.0
-  (`05fef15`) with the legacy client. Explicit pools need sandbox-service
-  v0.8.0 with lifecycle fencing. Isolated kind evidence in
-  `/tmp/mr-strict/evidence/` records the manager commit in `head`,
-  result in `exit-code` and cleanup in `leftovers` for each run.
-  Paired checks against service `480ff10` are in
-  `/tmp/pair59d1/evidence/`. See `/tmp/pair59d1/report.md` for the
-  exact candidate pairs, company rollover results and open release gates.
+- Manager source `26d5466679d7d8510bad4e8743a086087a8f91c4` passed both
+  release suites on Multica v0.11.0. The direct Kubernetes run is in
+  `/tmp/pr9rel.5aCeQKkl/template/20261229T052232Z-scenarios/`.
+  The fenced single-runtime run used published sandbox-service v0.8.0
+  (tag peeled to `15e675d69476de54798649fe249581ef73abbb56`) and is in
+  `/tmp/pr9rel.5aCeQKkl/remote-evidence/20261229T052600Z-scenarios/`.
+- The release-record revision has separate verification directories on the
+  validation host under `/tmp/mgr060docs.rkGe0GFo/2026-12-29/` for
+  `template/` and `remote/`. Each timestamped run records the exact
+  Manager commit in `head`, the result in `exit-code` and cleanup in
+  `leftovers`.
+- Earlier HA, locked and company checks paired Manager `b76bb82` with
+  service candidate `480ff10` (`/tmp/pair59d1/evidence/b76bb82/`).
+  See `/tmp/pair59d1/update.md` for those runs and the legacy client
+  checks with sandbox-service v0.6.0 (`05fef15`). Explicit pools require
+  v0.8.0 with lifecycle fencing.
 
 ### Deploying
 

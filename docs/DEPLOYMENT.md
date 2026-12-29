@@ -16,6 +16,11 @@ creates. Existing settings still select one backing. Follow the controlled
 even with one service runtime. Earlier leaders cannot recover a pending
 create. Pod-template mode does not use the new table.
 
+Migration 00005 adds `tasks.handed_generation` so a replacement leader can
+resolve skills for the exact task and sandbox generation handed to a daemon.
+Finish in-flight handoffs before upgrading or rolling back. Keep both the
+column and the create journal on rollback.
+
 ## Upgrading from v0.5.0
 
 In service mode, first complete the [sandbox service v0.6.0 upgrade](https://github.com/Comet0322/sandbox-service/blob/v0.6.0/docs/DEPLOYMENT.md#upgrading-to-v060).
