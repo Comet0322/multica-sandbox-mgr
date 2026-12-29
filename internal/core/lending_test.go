@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 	"time"
@@ -46,5 +47,38 @@ func TestAnIdleLendersPodServesAnotherAndComesBackWhenItsTaskEnds(t *testing.T) 
 	}
 	if got := r.next("p3"); got != "b1" {
 		t.Fatalf("p3 picked up %q, want B's b1", got)
+	}
+}
+
+// The replacement becomes free between an empty Acquire and the next
+// inventory read in the same claim round.
+type readyAfterMiss struct{ *fakePool }
+
+func (p readyAfterMiss) Acquire(ctx context.Context, runtime string) (string, error) {
+	id, err := p.fakePool.Acquire(ctx, runtime)
+	if err == core.ErrNoCapacity {
+		p.ready("x")
+	}
+	return id, err
+}
+
+func TestReturningLenderTakesReplacementReadyDuringClaimRound(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 2}, tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))
+	for _, id := range []string{"x", "y"} {
+		r.pool.add(id, "A", "D")
+		r.source.add("A", id, "alice", 0)
+		r.dispatch()
+		if r.next(id) != id {
+			t.Fatal("borrower did not start", id)
+		}
+	}
+	r.source.add("D", "d", "dan", 0)
+	r.core.TaskEnded("x", "x", "done")
+	r.dispatch()
+	r.core.TaskEnded("y", "y", "done")
+	r.core.Connect(r.source, readyAfterMiss{r.pool})
+	r.dispatch()
+	if _, backs := r.pool.snapshot(); len(backs) != 1 || r.next("x") != "d" || r.phase("y") != policy.PhaseIdle {
+		t.Fatalf("replacement missed, retirements: %v", backs)
 	}
 }

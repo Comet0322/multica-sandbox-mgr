@@ -243,9 +243,23 @@ func (c *Core) claimRound(ctx context.Context) {
 	}
 	var tried []policy.Target
 	exhausted := map[string]bool{}
+	missedAt := map[string]int{}
 	for {
 		claimable := c.source.Claimable()
 		live, starting, capacity := c.livePods()
+		starts := func(runtime string) int {
+			if runtime == "" {
+				return starting
+			}
+			return capacity[runtime].Starting
+		}
+		// A replacement can become ready after Acquire misses, even in
+		// this round. Retry only when that runtime has fewer starts.
+		for runtime := range exhausted {
+			if starts(runtime) < missedAt[runtime] {
+				delete(exhausted, runtime)
+			}
+		}
 		c.mu.Lock()
 		order := c.servedLocked(claimable)
 		claim, acquire := c.applyLocked(c.policy.RequestClaim(policy.ClaimRequest{
@@ -260,6 +274,7 @@ func (c *Core) claimRound(ctx context.Context) {
 			}
 			if !c.acquire(ctx, acquire.Runtime) {
 				exhausted[acquire.Runtime] = true
+				missedAt[acquire.Runtime] = starts(acquire.Runtime)
 			}
 			continue
 		}
