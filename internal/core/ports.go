@@ -124,6 +124,9 @@ type TaskRow struct {
 	// while it waits for a pod.
 	PodID string
 	State TaskState
+	// HandedGeneration identifies the pod incarnation that received the claim.
+	// Zero means the pool or the previous manager did not record one.
+	HandedGeneration int
 	// ClaimedAt is when the task was claimed, StartedAt when its pod was
 	// first handed it, EndedAt when it ended and EndReason why.
 	ClaimedAt, StartedAt, EndedAt time.Time

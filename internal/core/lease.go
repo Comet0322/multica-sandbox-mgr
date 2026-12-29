@@ -14,8 +14,9 @@ type lease struct {
 	PodName string
 
 	// retry allows a multi-slot daemon one more pickup only on a new upstream delivery.
-	retry bool
-	pod   *pod
+	retry    bool
+	restored bool
+	pod      *pod
 }
 
 // LeaseInfo is one lease in the lease query. EndedAt is nil while the lease is

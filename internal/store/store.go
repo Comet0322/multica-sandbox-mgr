@@ -159,16 +159,16 @@ ON CONFLICT (id) DO UPDATE SET
 	gone_why = excluded.gone_why`
 
 const upsertTask = `
-INSERT INTO tasks (id, tenant, kind, key, pod, state, payload, claimed_at, started_at, ended_at, end_reason, fail_reason, fail_pending)
+INSERT INTO tasks (id, tenant, kind, key, pod, state, payload, claimed_at, started_at, ended_at, end_reason, fail_reason, fail_pending, handed_generation)
 SELECT $3::text, $4::text, $5::text, $6::text, nullif($7::text, ''), $8::text, $9::bytea, $10::timestamptz,
-	$11::timestamptz, $12::timestamptz, $13::text, $14::text, $15::boolean
+	$11::timestamptz, $12::timestamptz, $13::text, $14::text, $15::boolean, $16::bigint
 FROM leader WHERE ` + fence + ` FOR SHARE
 ON CONFLICT (id) DO UPDATE SET
 	tenant = excluded.tenant, kind = excluded.kind, key = excluded.key,
 	pod = excluded.pod, state = excluded.state, payload = excluded.payload,
 	claimed_at = excluded.claimed_at, started_at = excluded.started_at,
 	ended_at = excluded.ended_at, end_reason = excluded.end_reason,
-	fail_reason = excluded.fail_reason, fail_pending = excluded.fail_pending`
+	fail_reason = excluded.fail_reason, fail_pending = excluded.fail_pending, handed_generation = excluded.handed_generation`
 
 // Write saves the rows in one transaction, each replacing the row of the
 // same ID, while the store holds the leadership. Once another replica took
@@ -188,7 +188,7 @@ func (s *Store) Write(ctx context.Context, pods []core.PodRow, tasks []core.Task
 	}
 	for _, t := range tasks {
 		b.Queue(upsertTask, s.replica, term, t.ID, t.Tenant, t.Kind, t.Key, t.PodID, t.State, sealPayload(s.aead, t),
-			tz{&t.ClaimedAt}, tz{&t.StartedAt}, tz{&t.EndedAt}, t.EndReason, t.FailReason, t.FailPending)
+			tz{&t.ClaimedAt}, tz{&t.StartedAt}, tz{&t.EndedAt}, t.EndReason, t.FailReason, t.FailPending, t.HandedGeneration)
 	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		br := tx.SendBatch(ctx, b)
@@ -227,7 +227,7 @@ SELECT id, phase, tenant, kind, key, since, until, created_at, ready_at, gone_at
 FROM pods WHERE state <> 'gone' ORDER BY ready_at, id`
 
 const loadTasks = `
-SELECT id, tenant, kind, key, coalesce(pod, ''), state, payload, claimed_at, started_at, ended_at, end_reason, fail_reason, fail_pending
+SELECT id, tenant, kind, key, coalesce(pod, ''), state, payload, claimed_at, started_at, ended_at, end_reason, fail_reason, fail_pending, handed_generation
 FROM tasks WHERE state <> 'ended' OR fail_pending ORDER BY claimed_at, id`
 
 // Load reads, from one snapshot, the pods that are not gone in the order
@@ -268,7 +268,7 @@ func (s *Store) scanTask(row pgx.CollectableRow) (core.TaskRow, error) {
 	var t core.TaskRow
 	var sealed []byte
 	err := row.Scan(&t.ID, &t.Tenant, &t.Kind, &t.Key, &t.PodID, &t.State, &sealed,
-		tz{&t.ClaimedAt}, tz{&t.StartedAt}, tz{&t.EndedAt}, &t.EndReason, &t.FailReason, &t.FailPending)
+		tz{&t.ClaimedAt}, tz{&t.StartedAt}, tz{&t.EndedAt}, &t.EndReason, &t.FailReason, &t.FailPending, &t.HandedGeneration)
 	if err != nil {
 		return t, err
 	}

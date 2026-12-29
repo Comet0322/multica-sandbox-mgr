@@ -14,7 +14,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,7 +46,8 @@ type Service interface {
 
 // Core is what the pool asks and tells the core.
 type Core interface {
-	Next(ctx context.Context, pod string, takes func(payload json.RawMessage) bool) json.RawMessage
+	RestoredHandoff(pod, task string, generation int) (core.Task, bool)
+	NextForGeneration(ctx context.Context, pod string, generation int, takes func(payload json.RawMessage) bool) json.RawMessage
 	Owns(pod, task string) bool
 	TaskEnded(pod, task, reason string)
 	TaskRunning(pod, task string)
@@ -322,6 +325,31 @@ func (b backend) ServedWorkspace(id string) (string, bool) { return b.p.source.S
 
 func (b backend) RuntimeServed(runtimeID string) bool { return b.p.source.RuntimeServed(runtimeID) }
 
+// RestoredSkillWorkspace checks the stored upstream claim, never the pod's
+// request body. A fresh claim had to pass the runtime and registration checks
+// in ClaimFor before the previous leader could hand it to the pod.
+func (b backend) RestoredSkillWorkspace(podID, taskID, runtimeID string) (string, bool) {
+	p := b.p
+	sp, ok := p.svc.Pod(sandbox.PodID(podID))
+	if !ok || sp.State != sandbox.PodHeld || runtimeID == "" || p.source.RuntimeGone(runtimeID) {
+		return "", false
+	}
+	task, ok := p.core.RestoredHandoff(podID, taskID, sp.Generation)
+	if !ok || task.Tenant == "" || (len(p.cfg.Routes) > 0 && p.cfg.Routes[task.Kind].Runtime != sp.Runtime) {
+		return "", false
+	}
+	t, err := multica.ParseClaimed(task.Payload)
+	if err != nil || t.ID != taskID || t.RuntimeID != runtimeID || strings.ToLower(t.WorkspaceID) != task.Tenant {
+		return "", false
+	}
+	ws, ok := p.source.Served(task.Tenant)
+	if !ok || ws != task.Tenant {
+		return "", false
+	}
+	ids := p.source.RuntimeIDs(ws, task.Kind)
+	return ws, len(ids) == 0 || slices.Contains(ids, runtimeID)
+}
+
 // RegisterPod registers the pod's daemon for a workspace: the source
 // registers the workspace's runtimes upstream on the first pod's behalf and
 // answers, and the core learns the pod can serve the workspace. The
@@ -399,16 +427,17 @@ func (b backend) HeartbeatPod(ctx context.Context, podID, runtimeID string) *mul
 // run as held (one being paused, whose daemon still polls, or one whose
 // resumed incarnation the service has not reported yet) gets nothing.
 func (b backend) ClaimFor(ctx context.Context, podID string, takes func(json.RawMessage) bool) json.RawMessage {
-	if sp, ok := b.p.svc.Pod(sandbox.PodID(podID)); !ok || sp.State != sandbox.PodHeld {
+	sp, ok := b.p.svc.Pod(sandbox.PodID(podID))
+	if !ok || sp.State != sandbox.PodHeld {
 		return nil
 	}
-	task := b.p.core.Next(ctx, podID, func(raw json.RawMessage) bool {
+	task := b.p.core.NextForGeneration(ctx, podID, sp.Generation, func(raw json.RawMessage) bool {
 		t, err := multica.ParseClaimed(raw)
 		if err != nil {
 			return false
 		}
 		ws, ok := b.p.source.RuntimeWorkspace(t.RuntimeID)
-		return ok && len(b.p.FilterRuntimes(podID, ws, []string{t.RuntimeID})) > 0 && takes(raw)
+		return ok && ws == strings.ToLower(t.WorkspaceID) && len(b.p.FilterRuntimes(podID, ws, []string{t.RuntimeID})) > 0 && takes(raw)
 	})
 	if task != nil {
 		b.p.markTask(ctx, podID, task)

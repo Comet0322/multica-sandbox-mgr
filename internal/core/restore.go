@@ -138,7 +138,7 @@ func (c *Core) restorePodLocked(p PodRow, tasks []*TaskRow) {
 			c.claimed[t.ID] = t
 			pd.queue = append(pd.queue, t)
 		} else {
-			l := &lease{TaskRow: t, PodName: pd.Name, pod: pd}
+			l := &lease{restored: true, TaskRow: t, PodName: pd.Name, pod: pd}
 			pd.leases[t.ID] = l
 			c.leases[t.ID] = l
 			c.history = append(c.history, l)

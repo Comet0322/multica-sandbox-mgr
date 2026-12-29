@@ -45,13 +45,17 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   A new leader can replay an unanswered service create under its original
   key without spending another slot. Existing kind columns still hold
   daemon IDs. Keep the incumbent `pool` and `clean` identifiers.
+- Migration 00005 records the sandbox generation at task handoff. A
+  replacement leader can resolve skills for that exact handed task while
+  the daemon registers again. Earlier rows still require registration.
 - Compatibility checks use Multica v0.11.0 and sandbox-service v0.6.0
   (`05fef15`) with the legacy client. Explicit pools need sandbox-service
   v0.8.0 with lifecycle fencing. Isolated kind evidence in
   `/tmp/mr-strict/evidence/` records the manager commit in `head`,
   result in `exit-code` and cleanup in `leftovers` for each run.
-  Earlier locked and company checks under `/tmp/mriso.SLhYmtEF/evidence/`
-  used the legacy client.
+  Paired checks against service `480ff10` are in
+  `/tmp/pair59d1/evidence/`. See `/tmp/pair59d1/report.md` for the
+  exact candidate pairs, company rollover results and open release gates.
 
 ### Deploying
 

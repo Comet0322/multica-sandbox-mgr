@@ -259,3 +259,125 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 		t.Fatalf("/readyz = %d %s once the record is written, want 200 ok", code, status)
 	}
 }
+
+// The old leader already returned the claim. The daemon resolves skills before
+// reporting start, possibly before any pod has registered with the next leader.
+func TestHandedSkillResolutionAcrossTakeover(t *testing.T) {
+	const path = "/api/daemon/runtimes/runtime-a/tasks/t1/skill-bundles/resolve"
+	w := newServiceWorld(t)
+	h := w.manager(2, 3)
+	pods := h.startedPods(2)
+	w.upstream.enqueueIssue("t1", "first")
+	p := h.runTask("t1", pods)
+	w.upstream.enqueueIssue("t2", "second")
+	other := h.runTask("t2", pods)
+	if other == p {
+		t.Fatal("need two leased pods")
+	}
+	h.stop()
+	h = w.manager(1, 3)
+	p.h, other.h = h, h
+	w.upstream.intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if strings.Contains(r.URL.Path, "/skill-bundles/") {
+			if r.Header.Get("X-Workspace-ID") != harnessWorkspaceID {
+				t.Error("wrong workspace forwarded")
+			}
+			w.WriteHeader(http.StatusAccepted)
+			return true
+		}
+		return false
+	})
+	if got := p.heartbeat(); got != 404 {
+		t.Fatalf("registered before test: %d", got)
+	}
+	for _, tc := range []struct {
+		p            *simPod
+		method, path string
+	}{
+		{other, "POST", path}, {p, "POST", strings.Replace(path, "t1", "t2", 1)},
+		{p, "POST", strings.Replace(path, "runtime-a", "runtime-b", 1)},
+		{p, "GET", path}, {p, "POST", path + "/extra"}, {p, "POST", path + "?workspace=other"},
+		{p, "POST", strings.Replace(path, "skill-bundles/resolve", "complete", 1)},
+	} {
+		if got, _ := tc.p.call(tc.method, tc.path, nil); got != 404 && got != 403 {
+			t.Fatalf("%s %s: %d", tc.method, tc.path, got)
+		}
+	}
+	req, err := http.NewRequestWithContext(t.Context(), "POST", h.podAPI.URL+path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+p.ticket)
+	req.Header.Set("X-Workspace-ID", "other")
+	resp, err := p.client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("wrong workspace: %d", resp.StatusCode)
+	}
+	if got, raw := p.call("POST", path, nil); got != http.StatusAccepted {
+		t.Fatalf("handed task before registration: %d %s", got, raw)
+	}
+	w.upstream.intercept(func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != path {
+			return false
+		}
+		http.Error(w, "missing upstream", 404)
+		return true
+	})
+	if got, raw := p.call("POST", path, nil); got != 404 || string(raw) != "missing upstream\n" {
+		t.Fatalf("upstream error changed: %d %s", got, raw)
+	}
+	if p.report("t1", "complete") != 200 {
+		t.Fatal("completion refused")
+	}
+	if got, raw := p.call("POST", path, nil); got != 404 || string(raw) != "runtime not found\n" {
+		t.Fatalf("ended lease: %d %s", got, raw)
+	}
+}
+
+func TestRestoredSkillResolutionRequiresOriginalBinding(t *testing.T) {
+	for name, change := range map[string]func(*core.TaskRow){
+		"older manager":       func(row *core.TaskRow) { row.HandedGeneration = 0 },
+		"another incarnation": func(row *core.TaskRow) { row.HandedGeneration++ },
+		"another tenant":      func(row *core.TaskRow) { row.Tenant = "other" },
+		"payload workspace": func(row *core.TaskRow) {
+			row.Payload = []byte(strings.Replace(string(row.Payload), harnessWorkspaceID, "other", 1))
+		},
+		"payload task": func(row *core.TaskRow) { row.Payload = []byte(strings.ReplaceAll(string(row.Payload), "t1", "t2")) },
+		"payload runtime": func(row *core.TaskRow) {
+			row.Payload = []byte(strings.ReplaceAll(string(row.Payload), "runtime-a", "runtime-b"))
+		},
+		"already running": func(row *core.TaskRow) { row.State = core.TaskRunning; row.Payload = nil },
+		"placed":          func(row *core.TaskRow) { row.State = core.TaskPlaced },
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newServiceWorld(t)
+			h := w.manager(1, 2)
+			pods := h.startedPods(1)
+			w.upstream.enqueueIssue("t1", "first")
+			p := h.runTask("t1", pods)
+			h.stop()
+			row := w.store.task("t1")
+			if row.HandedGeneration != 1 || row.State != core.TaskHanded {
+				t.Fatal("missing original handoff")
+			}
+			change(&row)
+			if err := w.store.Write(t.Context(), nil, []core.TaskRow{row}); err != nil {
+				t.Fatal(err)
+			}
+			p.h = w.manager(1, 2)
+			w.upstream.intercept(func(w http.ResponseWriter, r *http.Request) bool {
+				if strings.Contains(r.URL.Path, "/skill-bundles/") {
+					t.Error("forwarded a mismatched request")
+				}
+				return false
+			})
+			if got, _ := p.call("POST", "/api/daemon/runtimes/runtime-a/tasks/t1/skill-bundles/resolve", nil); got != 404 {
+				t.Fatalf("got %d", got)
+			}
+		})
+	}
+}
