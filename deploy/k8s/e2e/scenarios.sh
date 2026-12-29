@@ -174,11 +174,18 @@ step "restart the manager before a placed task starts"
 stop_manager
 # Without the wake socket a pod takes a task placed on it at its next poll
 # (every 30 seconds), which leaves time to kill the manager before it does.
+first=$(( $(wc -l <"$state/manager.log") + 1 ))
 start_manager SANDBOX_POOL_WAKE_INTERVAL=0
-# Let a registered daemon finish its first claim poll before placement.
-# Otherwise it can pick up the task before we observe the assigned pod.
-has_warm() { inventory | jq -e 'any(.pods[]?; .phase == "warm")' >/dev/null; }
-wait_for "a registered warm pod" 60 has_warm
+# Restored pods can appear warm before registering with this process.
+# Wait for their initial registration and poll before placing a task.
+registered_spares() {
+	local spares
+	spares=$(inventory | jq -ce '[.pods[] | select(.phase == "warm" or .phase == "idle") | .id] | select(length > 0)') || return 1
+	tail -n "+$first" "$state/manager.log" | jq -se --arg w "$ws" --argjson spares "$spares" '
+		($spares - [.[] | select(.msg == "pod daemon registered" and .workspace_id == $w) | .pod_id]) == []' >/dev/null
+}
+wait_for "spare registrations after restart" 60 registered_spares
+sleep 1
 q=$(new_issue "restart before start" "$fast")
 # A claimed task can be starting while still waiting for placement.
 # Kill only once dispatch identifies the pod this scenario must restore.
