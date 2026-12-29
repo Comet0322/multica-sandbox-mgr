@@ -3,6 +3,7 @@ package core_test
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -181,5 +182,56 @@ func TestReturningLenderUsesCleanWarmAlongsidePoolReplacement(t *testing.T) {
 	r.dispatch()
 	if got := r.next("x"); got != "d1" {
 		t.Fatalf("replacement got %q", got)
+	}
+}
+
+type mixedWarmPool struct{ *fakePool }
+
+func (p mixedWarmPool) CanClaim(id, tenant string, k policy.Kind) bool {
+	switch id {
+	case "both":
+		return tenant == "D" && (k == "one" || k == "two")
+	case "only":
+		return tenant == "D" && k == "one"
+	}
+	return p.fakePool.CanClaim(id, tenant, k)
+}
+
+func TestReturningLenderKeepsFlexibleWarmPodForSecondKind(t *testing.T) {
+	for _, order := range [][]string{{"both", "only"}, {"only", "both"}, {"both"}} {
+		t.Run(strings.Join(order, "-"), func(t *testing.T) {
+			kinds := []policy.Kind{policy.KindPool, "one", "two"}
+			r := newRig(t, core.Config{MaxPods: 2 + len(order), Kinds: kinds}, tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 3, LendingLimit: 3}))
+			r.core.Connect(r.source, mixedWarmPool{r.pool})
+			for _, id := range []string{"x", "y"} {
+				r.pool.add(id, "A", "D")
+				r.source.add("A", id, "alice", 0)
+				r.dispatch()
+				if r.next(id) != id {
+					t.Fatal("borrower did not start", id)
+				}
+			}
+			for _, id := range order {
+				r.pool.add(id, "D")
+			}
+			for i, k := range kinds {
+				r.source.addTask("D", k, string(k), "issue:"+string(k), "dan", time.Duration(i)*time.Second)
+			}
+			r.core.TaskEnded("x", "x", "done")
+			r.dispatch()
+			r.core.TaskEnded("y", "y", "done")
+			r.dispatch()
+			r.dispatch()
+			_, backs := r.pool.snapshot()
+			if len(order) == 1 {
+				if len(backs) != 2 || r.next("both") != "one" {
+					t.Fatalf("one warm: %v", backs)
+				}
+				return
+			}
+			if len(backs) != 1 || r.next("only") != "one" || r.next("both") != "two" {
+				t.Fatalf("two warm: %v", backs)
+			}
+		})
 	}
 }
