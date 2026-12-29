@@ -331,9 +331,8 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	// together, without letting another tenant's backlog justify a second
 	// retirement for work already covered.
 	total, need := p.wanted(req.Tenants, req.Kinds, tg.Tenant)
-	// We only reach makeRoom after the compatible warm and idle lookups
-	// failed. Warm pods registered for other work reduce the pool's
-	// total, but cannot cover this tenant's outstanding need.
+	// A warm pod for another tenant reduces the pool-wide count but
+	// cannot cover this tenant's work.
 	if req.Starting >= max(total, need) || min(assigned, req.Starting) >= need {
 		return nil
 	}
@@ -481,7 +480,7 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 	return total
 }
 
-// wanted also reports one tenant's demand before subtracting unassigned
+// wanted also reports one tenant's demand after matching its compatible
 // warm pods. The caller supplies the kinds sharing one runtime.
 func (p *Policy) wanted(tenants []string, kinds []Kind, tenant string) (total, need int) {
 	inFlight := map[Target]int{}
@@ -491,10 +490,12 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, tenant string) (total, n
 	if len(kinds) == 0 {
 		return 0, 0
 	}
+	byKind := map[Kind]int{}
 	for _, ts := range p.waiting {
 		if p.same(ts.Kind, kinds[0]) {
 			total++
 			if ts.Tenant == tenant {
+				byKind[ts.Kind]++
 				need++
 			}
 		}
@@ -532,6 +533,9 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, tenant string) (total, n
 					n = max(n-p.idlePods(t, k), 0)
 				}
 				queued += n
+				if t == tenant {
+					byKind[k] += n
+				}
 			}
 		}
 		if s.Quota > 0 {
@@ -542,12 +546,58 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, tenant string) (total, n
 			need += queued
 		}
 	}
+	var warm []*podState
 	for _, pd := range p.pods {
 		if pd.phase == PhaseWarm && p.matches(pd.id, kinds[0]) && pd.claim == nil {
 			total--
+			if need > 0 && pd.tenants[tenant] {
+				warm = append(warm, pd)
+			}
 		}
 	}
+	if len(warm) > 0 {
+		need -= p.warmCoverage(tenant, kinds, byKind, warm, need)
+	}
 	return max(total, 0), need
+}
+
+// A pod may be registered for several kinds. Move an earlier match to a
+// different pod when doing so lets both kinds run. Each pod counts once.
+func (p *Policy) warmCoverage(tenant string, kinds []Kind, demand map[Kind]int, warm []*podState, limit int) int {
+	slices.SortFunc(warm, func(a, b *podState) int { return cmp.Compare(a.seq, b.seq) })
+	eligible := map[Kind][]*podState{}
+	for _, k := range kinds {
+		if demand[k] > 0 {
+			for _, pd := range warm {
+				if p.ready(pd, tenant, k) {
+					eligible[k] = append(eligible[k], pd)
+				}
+			}
+		}
+	}
+	matched := map[*podState]Kind{}
+	var assign func(Kind, map[Kind]bool) bool
+	assign = func(k Kind, seen map[Kind]bool) bool {
+		if seen[k] {
+			return false
+		}
+		seen[k] = true
+		for _, pd := range eligible[k] {
+			if prev, ok := matched[pd]; !ok || assign(prev, seen) {
+				matched[pd] = k
+				return true
+			}
+		}
+		return false
+	}
+	for _, k := range kinds {
+		for range demand[k] {
+			if len(matched) == limit || len(matched) == len(warm) || !assign(k, map[Kind]bool{}) {
+				break
+			}
+		}
+	}
+	return len(matched)
 }
 
 // idlePods counts a tenant's idle pods no claim was made against.

@@ -155,3 +155,31 @@ func TestReturningLenderNeedsCompatibleCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestReturningLenderUsesCleanWarmAlongsidePoolReplacement(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 3, Kinds: bothKinds}, tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))
+	for _, id := range []string{"x", "y"} {
+		r.pool.add(id, "A", "D")
+		r.source.add("A", id, "alice", 0)
+		r.dispatch()
+		if r.next(id) != id {
+			t.Fatal("borrower did not start", id)
+		}
+	}
+	r.pool.add("g", "D")
+	r.core.Connect(r.source, cleanOnlyFreePod{r.pool})
+	r.source.addTask("D", policy.KindPool, "d1", "issue:1", "dan", 0)
+	r.source.addTask("D", policy.KindClean, "d2", "issue:2", "dan", time.Second)
+	r.core.TaskEnded("x", "x", "done")
+	r.dispatch()
+	r.core.TaskEnded("y", "y", "done")
+	r.dispatch()
+	if _, backs := r.pool.snapshot(); len(backs) != 1 || r.phase("y") != policy.PhaseIdle || r.next("g") != "d2" {
+		t.Fatalf("clean pod missed, retirements: %v", backs)
+	}
+	r.pool.ready("x")
+	r.dispatch()
+	if got := r.next("x"); got != "d1" {
+		t.Fatalf("replacement got %q", got)
+	}
+}

@@ -322,3 +322,36 @@ func TestReplacementAcrossKinds(t *testing.T) {
 		})
 	}
 }
+
+func TestWarmCoverageCountsEachCompatiblePodOnce(t *testing.T) {
+	for _, extra := range []bool{false, true} {
+		cfg := policy.Config{MaxPods: 4, Ready: func(id, tenant string, k policy.Kind) bool {
+			return id == "both" && (k == "one" || k == "two") || extra && id == "only-one" && k == "one"
+		}}
+		p, err := policy.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup(tenant("a", plain), tenant("d", policy.TenantSettings{Guarantee: 3, LendingLimit: 3}), warmPod("both", "d"), warmPod("only-one", "d"))(p)
+		for _, id := range []string{"x", "y"} {
+			p.PodRestored(id, policy.PodInfo{Tenant: "a", Kind: policy.KindPool, Phase: policy.PhaseIdle})
+		}
+		kinds := []policy.Kind{policy.KindPool, "one", "two"}
+		for i, k := range kinds {
+			p.PendingChanged("d", k, []policy.Pending{queued(string(k), 0, time.Duration(3-i)*time.Minute)})
+		}
+		req := policy.ClaimRequest{Kinds: kinds, Tenants: []string{"d", "a"}, LivePods: 4, NoCapacity: true}
+		if ds := p.RequestClaim(req); len(ds) != 1 || ds[0] != (policy.Delete{Pod: "x", Reason: "idle, its room taken for queued work"}) {
+			t.Fatalf("first: %v", ds)
+		}
+		req.Starting = 1
+		ds := p.RequestClaim(req)
+		if len(ds) != 1 {
+			t.Fatalf("second: %v", ds)
+		}
+		_, retired := ds[0].(policy.Delete)
+		if retired == extra {
+			t.Fatalf("second compatible pod=%t: %v", extra, ds)
+		}
+	}
+}
