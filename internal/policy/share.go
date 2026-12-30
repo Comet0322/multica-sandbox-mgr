@@ -89,11 +89,13 @@ func (p *Policy) guarantees() map[string]int {
 	return out
 }
 
-// wants reports whether a tenant wants pods, or may: it has a queued task
-// that no claim in flight accounts for, a task waiting for a pod, or a
-// pending list not read (none yet, or the last read failed). Unknown counts
-// as wanting, so a policy lends nothing until it has read the lists.
-func (p *Policy) wants(tenant string) bool {
+// HasDemand reports known work that could benefit from a registration.
+// Unknown lists protect a guarantee but do not warrant an extra probe.
+func (p *Policy) HasDemand(tenant string) bool {
+	return p.demand(tenant, false)
+}
+
+func (p *Policy) demand(tenant string, includeUnknown bool) bool {
 	for _, ts := range p.waiting {
 		if ts.Tenant == tenant {
 			return true
@@ -109,6 +111,9 @@ func (p *Policy) wants(tenant string) bool {
 			return true
 		}
 	}
+	if !includeUnknown {
+		return false
+	}
 	for tg := range p.unread {
 		if tg.Tenant == tenant {
 			return true
@@ -116,6 +121,9 @@ func (p *Policy) wants(tenant string) bool {
 	}
 	return !read
 }
+
+// wants also covers tenants whose pending lists have not been read.
+func (p *Policy) wants(tenant string) bool { return p.demand(tenant, true) }
 
 // keeps is the room kept for each tenant: its guarantee in effect while it
 // wants pods, else its reserved part, min(Guarantee - LendingLimit, g).

@@ -314,9 +314,9 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
 
 // makeRoom pauses a lingering pod, or else deletes an idle pod, for a
 // tenant's work: when the budget is
-// full, the pods starting do not cover the work in sight, and each of them
-// was started in room made for a tenant (a pod starting for no one reaches
-// the work, first in order, sooner than a pod started now). The idle pod
+// full, the pods starting do not cover the work in sight, and no unassigned
+// start is on its way, unless even assigning every start to this
+// tenant would leave guaranteed work uncovered. The idle pod
 // goes of a tenant with nothing queued first, then of the tenant that stands
 // highest (fair order's last), then the one idle longest. The lingering
 // pod paused is the one whose linger ends first. The pod that
@@ -331,13 +331,22 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 			}
 		}
 	}
-	if !p.full(req, tg.Kind) || req.Starting > starting {
+	if !p.full(req, tg.Kind) {
 		return nil
 	}
 	// Kinds on one runtime can share an issue owner. Count their demand
 	// together, without letting another tenant's backlog justify a second
 	// retirement for work already covered.
 	total, need, _ := p.wanted(req.Tenants, req.Kinds, tg)
+	// An unassigned start normally gets first refusal. Count it once:
+	// one such pod cannot return two borrowed slots. Bound parallel
+	// retirements by both the guarantee gap and the usable work.
+	if req.Starting > starting {
+		gap := p.guarantees()[tg.Tenant] - p.occupiedPods(tg.Tenant)
+		if req.Starting >= min(gap, need) {
+			return nil
+		}
+	}
 	// A warm pod for another tenant reduces the pool-wide count but
 	// cannot cover this tenant's work.
 	if req.Starting >= max(total, need) || min(assigned, req.Starting) >= need {

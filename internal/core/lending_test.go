@@ -235,3 +235,27 @@ func TestReturningLenderKeepsFlexibleWarmPodForSecondKind(t *testing.T) {
 		})
 	}
 }
+
+// A registration can arrive just after an empty Acquire. With no running
+// task left, nothing else wakes the dispatcher before its next tick.
+func TestReturningLenderWakesOnRegistration(t *testing.T) {
+	for _, lender := range []string{"A", "D"} {
+		t.Run(lender, func(t *testing.T) {
+			r := newRig(t, core.Config{DispatchInterval: time.Hour, MaxPods: 1}, tenant(lender, policy.TenantSettings{Guarantee: 1, LendingLimit: 1}), tenant("B", policy.TenantSettings{}))
+			r.source.add(lender, "return", "alice", 0)
+			r.source.add("B", "older", "bob", time.Minute)
+			r.dispatch()
+			r.pool.add("free", "B", lender)
+			r.core.PodServes("free", "B")
+			r.core.PodServes("free", lender)
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { defer close(done); r.core.Run(ctx) }()
+			t.Cleanup(func() { cancel(); <-done })
+			eventually(t, "the newly registered pod should serve the lender before the next tick", func() bool {
+				claims, _, _ := r.source.snapshot()
+				return slices.Equal(claims, []string{lender})
+			})
+		})
+	}
+}

@@ -355,3 +355,34 @@ func TestWarmCoverageCountsEachCompatiblePodOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestReturningLenderCanRecoverTwoPodsInParallel(t *testing.T) {
+	for _, quota := range []int{0, 1} {
+		p, err := policy.New(policy.Config{MaxPods: 3})
+		if err != nil {
+			t.Fatal(err)
+		}
+		setup(tenant("a", plain), tenant("d", policy.TenantSettings{Guarantee: 2, LendingLimit: 2, Quota: quota}))(p)
+		p.PodRestored("x", policy.PodInfo{Tenant: "a", Kind: policy.KindPool, Phase: policy.PhaseIdle})
+		p.PodRestored("y", policy.PodInfo{Tenant: "a", Kind: policy.KindPool, Phase: policy.PhaseIdle})
+		p.PendingChanged("d", policy.KindPool, []policy.Pending{queued("d1", 0, 0), queued("d2", 0, 0)})
+		req := policy.ClaimRequest{Tenants: []string{"d"}, Kinds: poolOnly, LivePods: 3, Starting: 1, NoCapacity: true}
+		ds := p.RequestClaim(req)
+		if quota == 1 {
+			if len(ds) > 0 {
+				t.Fatalf("one start covers quota: %v", ds)
+			}
+			continue
+		}
+		if len(ds) != 1 {
+			t.Fatalf("one anonymous start leaves a second guaranteed task uncovered: %v", ds)
+		}
+		if _, ok := ds[0].(policy.Delete); !ok {
+			t.Fatalf("expected idle retirement: %v", ds)
+		}
+		req.Starting++
+		if ds := p.RequestClaim(req); len(ds) > 0 {
+			t.Fatalf("the two starts already cover both tasks: %v", ds)
+		}
+	}
+}

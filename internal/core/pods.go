@@ -96,6 +96,12 @@ func (c *Core) podGoneLocked(id, why string, tell func(*policy.Policy) []policy.
 func (c *Core) PodServes(pod, tenant string) {
 	c.mu.Lock()
 	c.applyLocked(c.policy.PodRegistered(pod, tenant))
+	if c.policy.HasDemand(tenant) {
+		select {
+		case c.registered <- struct{}{}:
+		default:
+		}
+	}
 	c.mu.Unlock()
 	c.settle(context.Background())
 }
