@@ -2,6 +2,8 @@ package core_test
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"testing/synctest"
@@ -131,6 +133,125 @@ func TestPartialWarmRegistration(t *testing.T) {
 				}
 				if got := r.next("fresh"); got != want {
 					t.Fatalf("partial registration picked %q, want %q", got, want)
+				}
+			})
+		})
+	}
+}
+
+func TestRegistrationDeadlineSharedAcrossAcquisitions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, core.Config{MaxPods: 20}, tenant("A", policy.TenantSettings{}), tenant("B", policy.TenantSettings{}))
+		for i := range 10 {
+			id := fmt.Sprint(i)
+			r.pool.add(id, "A", "B")
+			r.source.add("A", id, "alice", 0)
+			r.dispatch()
+			if r.next(id) != id {
+				t.Fatal(id)
+			}
+		}
+		r.source.add("A", "extra", "alice", 0)
+		for i := range 10 {
+			id := fmt.Sprintf("x%d", i)
+			r.pool.add(id, "A")
+			r.source.add("B", id, "bob", time.Minute)
+		}
+		start := time.Now()
+		r.dispatch()
+		if got := r.next("x0"); got != "extra" {
+			t.Fatal(got)
+		}
+		if elapsed := time.Since(start); elapsed > 20*time.Millisecond {
+			t.Fatalf("one scheduling round waited %v with 10 partial registrations", elapsed)
+		}
+	})
+}
+
+func TestReclamationDoesNotDropSecondCompletion(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, core.Config{MaxPods: 7, DispatchInterval: time.Hour}, tenant("A", policy.TenantSettings{}), tenant("B", policy.TenantSettings{}), tenant("C", policy.TenantSettings{}))
+		for _, id := range []string{"A1", "A2", "A3", "A4", "C1", "C2"} {
+			r.pool.add(id, "A", "B", "C")
+			r.source.add(id[:1], id, "alice", 0)
+			r.dispatch()
+			if r.next(id) != id {
+				t.Fatal(id)
+			}
+		}
+		r.pool.add("start", "A", "B", "C")
+		r.pool.find("start").state = core.PodStarting
+		for _, id := range []string{"A5", "B1", "B2", "C3"} {
+			r.source.add(id[:1], id, "bob", time.Minute)
+		}
+		r.dispatch()
+		r.core.TaskEnded("A1", "A1", "done")
+		r.core.TaskEnded("C1", "C1", "done")
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go r.core.Run(ctx)
+		synctest.Wait()
+		time.Sleep(30 * time.Millisecond)
+		synctest.Wait()
+		_, backs := r.pool.snapshot()
+		got := r.next("C1")
+		if len(backs) != 1 || got != "C3" {
+			cancel()
+			synctest.Wait()
+			r.dispatch()
+			t.Fatalf("C left idle, after manual tick C got %q; returns %v", r.next("C1"), backs)
+		}
+	})
+}
+
+func TestClaimBlockedDuringPartialRegistration(t *testing.T) {
+	for _, action := range []string{"cancel", "depose", "write failure"} {
+		t.Run(action, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t, core.Config{MaxPods: 4}, tenant("A", policy.TenantSettings{}), tenant("B", policy.TenantSettings{}))
+				for _, id := range []string{"p", "q"} {
+					r.pool.add(id, "A", "B")
+					r.source.add("A", id, "alice", 0)
+					r.dispatch()
+					if r.next(id) != id {
+						t.Fatal(id)
+					}
+				}
+				r.source.add("A", "extra", "alice", 0)
+				r.source.add("B", "b1", "bob", time.Minute)
+				r.source.add("B", "b2", "bob", time.Minute)
+				r.pool.add("fresh", "A")
+				if err := r.core.Flush(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+				before, _, _ := r.source.snapshot()
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				if action == "depose" {
+					r.store.failWith(core.ErrDeposed)
+				} else if action == "write failure" {
+					r.store.failWith(errors.New("store unavailable"))
+				}
+				done := make(chan struct{})
+				go func() { r.core.DispatchOnce(ctx); close(done) }()
+				synctest.Wait()
+				if action == "cancel" {
+					cancel()
+				} else if action == "depose" {
+					select {
+					case <-r.core.Deposed():
+					default:
+						t.Fatal("no deposed signal")
+					}
+				}
+				now, _, _ := r.source.snapshot()
+				if len(now) > len(before) {
+					t.Fatal("claim happened before barrier")
+				}
+				<-done
+				after, _, _ := r.source.snapshot()
+				if len(after) > len(before) {
+					t.Fatalf("new upstream claim after %s signal: %v", action, after)
 				}
 			})
 		})

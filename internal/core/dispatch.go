@@ -190,7 +190,7 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	for _, id := range holding {
 		c.pool.Wake(id)
 	}
-	c.claimRound(ctx)
+	c.claimBatch(ctx, 1)
 }
 
 // servedLocked lists the tenants of ids the core serves. Callers hold c.mu.
@@ -229,13 +229,34 @@ func (c *Core) readPending(ctx context.Context) {
 	}
 }
 
-// Drain a bounded batch serially. Each success consumes one notification.
+// Drain a bounded batch serially. A placement or reclamation also
+// consumes a notification even when it issues no upstream claim.
 // Recheck capacity, store health and fair order before the next claim.
 func (c *Core) claimBatch(ctx context.Context, n int) {
+	deadline := time.Now().Add(15 * time.Millisecond)
 	for range n {
-		if ctx.Err() != nil || !c.claimRound(ctx) {
+		if !c.claimRound(ctx, deadline) {
 			return
 		}
+	}
+}
+
+// A new acquisition may have started a write since the previous decision.
+// A fenced writer cannot resume dispatch even if a later write succeeds.
+func (c *Core) canDispatch(ctx context.Context) bool {
+	select {
+	case <-c.deposed:
+		return false
+	default:
+	}
+	if ctx.Err() != nil || c.Flush(ctx) != nil {
+		return false
+	}
+	select {
+	case <-c.deposed:
+		return false
+	default:
+		return ctx.Err() == nil
 	}
 }
 
@@ -247,15 +268,12 @@ func (c *Core) claimBatch(ctx context.Context, n int) {
 // made against a held pod, so every claimed task has somewhere to run. A
 // record that cannot be written stops every claim: a claimed task must be
 // in the record before a pod gets it.
-func (c *Core) claimRound(ctx context.Context) bool {
-	if c.Flush(ctx) != nil {
-		return false
-	}
+func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
 	var tried []policy.Target
 	exhausted := map[string]bool{}
 	missedAt := map[string]int{}
 	for {
-		if ctx.Err() != nil {
+		if !c.canDispatch(ctx) {
 			return false
 		}
 		claimable := c.source.Claimable()
@@ -274,23 +292,37 @@ func (c *Core) claimRound(ctx context.Context) bool {
 			}
 		}
 		c.mu.Lock()
+		if c.isDeposedLocked() || ctx.Err() != nil || c.storeProblem != "" {
+			c.mu.Unlock()
+			return false
+		}
 		order := c.servedLocked(claimable)
 		req := policy.ClaimRequest{
 			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting,
 		}
-		claim, acquire := c.applyLocked(c.policy.RequestClaim(req))
+		ds := c.policy.RequestClaim(req)
+		claim, acquire := c.applyLocked(ds)
 		c.mu.Unlock()
 		c.settle(ctx)
 		if claim == nil {
 			if acquire == nil {
+				return len(ds) > 0
+			}
+			if !c.canDispatch(ctx) {
 				return false
 			}
-			if !c.acquire(ctx, acquire.Runtime, req) {
+			if !c.acquire(ctx, acquire.Runtime, req, deadline) {
 				exhausted[acquire.Runtime] = true
 				missedAt[acquire.Runtime] = starts(acquire.Runtime)
 			}
 			continue
+		}
+		if !c.canDispatch(ctx) {
+			c.mu.Lock()
+			c.applyLocked(c.policy.ClaimReturned(claim.ID, nil, true))
+			c.mu.Unlock()
+			return false
 		}
 		tried = append(tried, policy.Target{Tenant: claim.Tenant, Kind: claim.Kind})
 		start := time.Now()
