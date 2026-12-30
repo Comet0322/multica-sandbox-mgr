@@ -83,3 +83,33 @@ func TestClaimCoversOnlyItsOwnSharedIssue(t *testing.T) {
 		})
 	}
 }
+
+func TestClaimsTrackPriorityAcrossListRefresh(t *testing.T) {
+	p, err := policy.New(policy.Config{MaxPods: 3, TaskSlots: 2, SharedKey: func(k string) bool { return k != "" }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup(tenant("D", plain))(p)
+	p.PodAcquired("x", "D")
+	p.PodAcquired("y", "D")
+	list := []policy.Pending{{ID: "later", Key: "t", Status: policy.StatusQueued}, {ID: "first", Key: "s", Priority: 2, Status: policy.StatusQueued}, {ID: "second", Key: "u", Priority: 1, Status: policy.StatusQueued}}
+	p.PendingChanged("D", "p", list)
+	r := policy.ClaimRequest{Tenants: []string{"D"}, Kinds: []policy.Kind{"p"}, LivePods: 2}
+	for range 2 {
+		if ds := p.RequestClaim(r); len(ds) != 1 {
+			t.Fatal(ds)
+		} else if _, ok := ds[0].(policy.Claim); !ok {
+			t.Fatal(ds)
+		}
+	}
+	p.PendingChanged("D", "q", []policy.Pending{{ID: "sibling", Key: "s", Status: policy.StatusQueued}})
+	for _, n := range []int{3, 1} {
+		p.PendingChanged("D", "p", list[:n])
+		if got := p.Wanted(r.Tenants, []policy.Kind{"q"}); got != 0 {
+			t.Fatalf("sibling counted again: %d", got)
+		}
+		if got := p.Wanted(r.Tenants, r.Kinds); got != 1 {
+			t.Fatalf("remaining demand %d, want 1", got)
+		}
+	}
+}

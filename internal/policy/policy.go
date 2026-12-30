@@ -213,6 +213,7 @@ type taskState struct {
 }
 
 type claimInFlight struct {
+	hint   *Pending // expected queue head, never authoritative for placement
 	id     ClaimID
 	pod    *podState
 	target Target

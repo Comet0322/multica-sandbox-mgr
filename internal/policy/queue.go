@@ -58,6 +58,28 @@ func (p *Policy) PendingUnknown(tenant string, kind Kind) {
 	p.unread[Target{tenant, kind}] = true
 }
 
+// unclaimed omits the expected tasks of outstanding claims, even if
+// the upstream list changed order or stopped reporting those tasks.
+func (p *Policy) unclaimed(tg Target) []Pending {
+	l := p.pending[tg]
+	if l == nil {
+		return nil
+	}
+	rest := l.queued
+	for _, r := range p.inFlight {
+		if r.target != tg || r.hint == nil {
+			continue
+		}
+		for i, q := range rest {
+			if q.ID == r.hint.ID {
+				rest = slices.Concat(rest[:i], rest[i+1:])
+				break
+			}
+		}
+	}
+	return rest
+}
+
 // claimOrder lists the targets to try for a claim, best first. The targets
 // with a queued task come first, in fair order (see fairOrder); tasks that
 // claims in flight will take are left out. Then come, in turn after the
@@ -65,10 +87,6 @@ func (p *Policy) PendingUnknown(tenant string, kind Kind) {
 // queued task: those whose pending list is unknown, and those not yet probed
 // since their last list.
 func (p *Policy) claimOrder(req ClaimRequest) []Target {
-	inFlight := map[Target]int{}
-	for _, r := range p.inFlight {
-		inFlight[r.target]++
-	}
 	var targets []Target
 	for _, t := range req.Tenants {
 		for _, k := range req.Kinds {
@@ -81,7 +99,7 @@ func (p *Policy) claimOrder(req ClaimRequest) []Target {
 		if l == nil {
 			continue
 		}
-		if rest := l.queued[min(inFlight[tg], len(l.queued)):]; len(rest) > 0 {
+		if rest := p.unclaimed(tg); len(rest) > 0 {
 			heads[tg] = head(rest)
 		}
 	}
@@ -305,6 +323,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		}
 		p.nextClaim++
 		r := &claimInFlight{id: p.nextClaim, pod: pd, target: tg}
+		if rest := p.unclaimed(tg); len(rest) > 0 {
+			hint := head(rest)
+			r.hint = &hint
+		}
 		p.inFlight[r.id] = r
 		pd.claim = r
 		p.lastTarget = tg
@@ -458,7 +480,7 @@ func (p *Policy) reserveIdle(tenant string, keep int, kinds []Kind, requested Ki
 	}
 	demand := p.queuedPodDemand(tenant, kinds, true)
 	saved := map[*podState]bool{}
-	for pd := range p.matchWarm(tenant, kinds, demand, idle, n) {
+	for pd := range p.matchPods(tenant, demand, idle, n) {
 		saved[pd] = true
 	}
 	// Keep other backings first, then pods serving the requested kind.
@@ -616,10 +638,15 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 	return total
 }
 
+type podDemand struct {
+	kinds  []Kind
+	shared bool
+}
+
 // queuedPodDemand counts a shared key once on each backing, across
 // sibling kinds. A held owner can need a slot to resume but does not
 // need a different idle pod reserved for its files.
-func (p *Policy) queuedPodDemand(tenant string, kinds []Kind, idleOnly bool) map[Kind]int {
+func (p *Policy) queuedPodDemand(tenant string, kinds []Kind, idleOnly bool) []podDemand {
 	type issue struct{ runtime, key string }
 	seen := map[issue]bool{}
 	for _, pd := range p.pods {
@@ -627,32 +654,24 @@ func (p *Policy) queuedPodDemand(tenant string, kinds []Kind, idleOnly bool) map
 			seen[issue{p.cfg.Routes[pd.kind].Runtime, pd.key}] = true
 		}
 	}
-	// As in claimOrder, an in-flight claim accounts for the head of
-	// its list. Mark that key before considering any sibling kind.
-	claimed := map[Kind]int{}
-	for _, r := range p.inFlight {
-		if r.target.Tenant != tenant {
-			continue
-		}
-		k := r.target.Kind
-		if l := p.pending[r.target]; l != nil && claimed[k] < len(l.queued) {
-			if key := l.queued[claimed[k]].Key; p.shared(key) {
-				seen[issue{p.cfg.Routes[k].Runtime, key}] = true
-			}
-			claimed[k]++
+	for _, ts := range p.waiting {
+		if ts.Tenant == tenant && p.shared(ts.Key) {
+			seen[issue{p.cfg.Routes[ts.Kind].Runtime, ts.Key}] = true
 		}
 	}
-	demand := map[Kind]int{}
+	for _, r := range p.inFlight {
+		if r.target.Tenant == tenant && r.hint != nil && p.shared(r.hint.Key) {
+			seen[issue{p.cfg.Routes[r.target.Kind].Runtime, r.hint.Key}] = true
+		}
+	}
+	groups := map[issue]int{}
+	var demand []podDemand
 	for _, k := range kinds {
 		tg := Target{tenant, k}
 		if p.cfg.Now().Before(p.backoff[p.retryTarget(tg)]) {
 			continue
 		}
-		l := p.pending[tg]
-		if l == nil {
-			continue
-		}
-		for _, q := range l.queued[claimed[k]:] {
+		for _, q := range p.unclaimed(tg) {
 			shared := p.shared(q.Key)
 			if idleOnly && !p.canReuseIdle(k, shared) {
 				continue
@@ -662,9 +681,15 @@ func (p *Policy) queuedPodDemand(tenant string, kinds []Kind, idleOnly bool) map
 				if seen[id] {
 					continue
 				}
-				seen[id] = true
+				if i, ok := groups[id]; ok {
+					if !slices.Contains(demand[i].kinds, k) {
+						demand[i].kinds = append(demand[i].kinds, k)
+					}
+					continue
+				}
+				groups[id] = len(demand)
 			}
-			demand[k]++
+			demand = append(demand, podDemand{[]Kind{k}, shared})
 		}
 	}
 	return demand
@@ -682,12 +707,12 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 	if len(kinds) == 0 {
 		return 0, 0, nil
 	}
-	byKind := map[Kind]int{}
+	var demand []podDemand
 	for _, ts := range p.waiting {
 		if p.same(ts.Kind, kinds[0]) {
 			total++
 			if ts.Tenant == tenant {
-				byKind[ts.Kind]++
+				demand = append(demand, podDemand{[]Kind{ts.Kind}, p.shared(ts.Key)})
 				need++
 			}
 		}
@@ -697,22 +722,30 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 		if !served {
 			continue
 		}
-		queued := 0
-		for k, n := range p.queuedPodDemand(t, kinds, false) {
-			if !p.clean(k) {
-				n = max(n-p.idlePods(t, k), 0)
-			}
-			queued += n
-			if t == tenant {
-				byKind[k] += n
+		queue := p.queuedPodDemand(t, kinds, false)
+		if len(queue) == 0 {
+			continue
+		}
+		var idle []*podState
+		for _, pd := range p.pods {
+			if pd.phase == PhaseIdle && pd.tenant == t && pd.claim == nil && pd.tenants[t] && p.same(pd.kind, kinds[0]) {
+				idle = append(idle, pd)
 			}
 		}
+		for _, m := range p.matchPods(t, queue, idle, len(queue)) {
+			queue[m.index].kinds = nil
+		}
+		queue = slices.DeleteFunc(queue, func(d podDemand) bool { return len(d.kinds) == 0 })
+		queued := len(queue)
 		if s.Quota > 0 {
 			queued = min(queued, max(s.Quota-p.running(t), 0))
 		}
 		total += queued
 		if t == tenant {
 			need += queued
+			if queued > 0 {
+				demand = append(demand, queue...)
+			}
 		}
 	}
 	var warm []*podState
@@ -725,10 +758,10 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 		}
 	}
 	if len(warm) > 0 {
-		matched := p.matchWarm(tenant, kinds, byKind, warm, need)
+		matched := p.matchPods(tenant, demand, warm, need)
 		need -= len(matched)
 		for _, pd := range warm {
-			if k, ok := matched[pd]; ok && k == target.Kind {
+			if k, ok := matched[pd]; ok && k.kind == target.Kind {
 				preferred = pd
 				break
 			}
@@ -737,60 +770,63 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 	return max(total, 0), need, preferred
 }
 
-// A pod may be registered for several kinds. Move an earlier match to a
-// different pod when doing so lets both kinds run. Each pod counts once.
-func (p *Policy) matchWarm(tenant string, kinds []Kind, demand map[Kind]int, warm []*podState, limit int) map[*podState]Kind {
-	slices.SortFunc(warm, func(a, b *podState) int { return cmp.Compare(a.seq, b.seq) })
+type podMatch struct {
+	index int
+	kind  Kind
+}
+
+// Match each logical demand once. A shared issue can use any of its
+// queued kinds. Move a previous match when only its pod fits another job.
+func (p *Policy) matchPods(tenant string, demand []podDemand, pods []*podState, limit int) map[*podState]podMatch {
+	if len(pods) == 0 || limit == 0 {
+		return nil
+	}
+	slices.SortFunc(pods, func(a, b *podState) int { return cmp.Compare(a.seq, b.seq) })
 	eligible := map[Kind][]*podState{}
-	for _, k := range kinds {
-		if demand[k] > 0 {
-			for _, pd := range warm {
+	for _, d := range demand {
+		for _, k := range d.kinds {
+			if _, ok := eligible[k]; ok {
+				continue
+			}
+			eligible[k] = nil
+			for _, pd := range pods {
 				if p.ready(pd, tenant, k) {
 					eligible[k] = append(eligible[k], pd)
 				}
 			}
 		}
 	}
-	matched := map[*podState]Kind{}
-	var assign func(Kind, map[Kind]bool) bool
-	assign = func(k Kind, seen map[Kind]bool) bool {
-		if seen[k] {
+	matched := map[*podState]podMatch{}
+	var assign func(int, map[int]bool) bool
+	assign = func(i int, seen map[int]bool) bool {
+		if seen[i] {
 			return false
 		}
-		seen[k] = true
-		for _, pd := range eligible[k] {
-			if _, ok := matched[pd]; !ok {
-				matched[pd] = k
-				return true
-			}
-		}
-		for _, pd := range eligible[k] {
-			if assign(matched[pd], seen) {
-				matched[pd] = k
-				return true
+		seen[i] = true
+		d := demand[i]
+		for _, move := range []bool{false, true} {
+			for _, k := range d.kinds {
+				for _, pd := range eligible[k] {
+					if pd.phase == PhaseIdle && !p.canReuseIdle(k, d.shared) {
+						continue
+					}
+					prev, used := matched[pd]
+					if !used || move && assign(prev.index, seen) {
+						matched[pd] = podMatch{i, k}
+						return true
+					}
+				}
 			}
 		}
 		return false
 	}
-	for _, k := range kinds {
-		for range demand[k] {
-			if len(matched) == limit || len(matched) == len(warm) || !assign(k, map[Kind]bool{}) {
-				break
-			}
+	for i := range demand {
+		if len(matched) == limit || len(matched) == len(pods) {
+			break
 		}
+		assign(i, map[int]bool{})
 	}
 	return matched
-}
-
-// idlePods counts a tenant's idle pods no claim was made against.
-func (p *Policy) idlePods(tenant string, k Kind) int {
-	n := 0
-	for _, pd := range p.pods {
-		if p.same(pd.kind, k) && pd.phase == PhaseIdle && pd.tenant == tenant && pd.claim == nil {
-			n++
-		}
-	}
-	return n
 }
 
 // Queued lists a tenant's queued tasks not claimed yet, of every kind, in
