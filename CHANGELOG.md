@@ -32,7 +32,9 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - One manager can register multiple daemon identities on separate
   sandbox-service runtimes. Each runtime has its own warm target, live
   budget, registration source, model cache and issue ownership. Workspace
-  quotas and fair sharing still span the manager.
+  quotas and fair sharing still span the manager. See the
+  [v0.6.0 deployment guide (繁體中文)](docs/MIGRATION-v0.6.0.md)
+  for Multica runtime selection and per-namespace resource limits.
 - The inventory adds per-runtime counts in `pools` and identifies each
   pod's runtime. The dispatch grid continues to use physical Pod UIDs.
 

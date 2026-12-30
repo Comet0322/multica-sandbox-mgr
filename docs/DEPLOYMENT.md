@@ -10,6 +10,9 @@ account belongs to, finds new ones by itself, and needs no workspace list
 
 ## Upgrading from v0.5.1
 
+See the [v0.6.0 deployment guide (繁體中文)](MIGRATION-v0.6.0.md)
+for multiple runtimes, the Multica runtime menu and namespace resource quotas.
+
 The manager applies additive migration 00004 for outstanding sandbox
 creates. Existing settings still select one backing. Follow the controlled
 [manager upgrade and rollback](RUNTIME-POOLS.md#migration-and-rollback)
