@@ -213,10 +213,11 @@ type taskState struct {
 }
 
 type claimInFlight struct {
-	hint   *Pending // expected queue head, never authoritative for placement
-	id     ClaimID
-	pod    *podState
-	target Target
+	matchedWarm bool
+	hint        *Pending // expected queue head, never authoritative for placement
+	id          ClaimID
+	pod         *podState
+	target      Target
 }
 
 // Policy is the policy's state. See the package comment.
@@ -611,7 +612,11 @@ func (p *Policy) sortedPods() []*podState {
 // for its pod, or when a running pod with no task gives way: giveWay,
 // claimedOn (warm or idle) or else a warm or idle pod of the tenant, is then
 // to be deleted.
-func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podState) {
+func (p *Policy) placeFor(ts *taskState, claim *claimInFlight) (pd, giveWay *podState) {
+	var claimedOn *podState
+	if claim != nil {
+		claimedOn = claim.pod
+	}
 	// A replacement or a claim whose actual key differs from the hint
 	// may consume an additional pod. Recheck the reservation at placement.
 	owner := p.sharedPod(ts.Tenant, ts.Kind, ts.Key)
@@ -665,6 +670,11 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 				}
 			}
 		}
+	}
+	// A warm match can leave the only compatible idle pod for another
+	// issue. Preserve it only if the expected task really arrived.
+	if claim != nil && claim.matchedWarm && claim.hint != nil && claim.hint.ID == ts.ID && claim.hint.Key == ts.Key && claimedOn.phase == PhaseWarm && free(claimedOn) && p.ready(claimedOn, ts.Tenant, ts.Kind) {
+		return claimedOn, nil
 	}
 	// An idle pod keeps the tenant's files and leaves the warm pods to
 	// others.

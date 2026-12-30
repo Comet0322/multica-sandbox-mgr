@@ -619,3 +619,49 @@ func TestReserveIdleKeepsCompatibleIssueAlternative(t *testing.T) {
 		})
 	}
 }
+
+type flexibleIdlePool struct{ splitIdlePool }
+
+func (w flexibleIdlePool) CanClaim(id, t string, k policy.Kind) bool { return k == "p" || id == "x" }
+func TestClaimsPreserveOnlyCompatibleIdlePod(t *testing.T) {
+	for _, last := range []string{"x", "y"} {
+		t.Run(last, func(t *testing.T) {
+			routes := map[policy.Kind]policy.Route{}
+			for _, k := range []policy.Kind{"p", "q"} {
+				routes[k] = policy.Route{Runtime: "cpu", Max: 2}
+			}
+			r := newRig(t, core.Config{MaxPods: 2, TaskSlots: 2, SharedKey: func(k string) bool { return strings.HasPrefix(k, "issue:") }, Kinds: []policy.Kind{"p", "q"}, Routes: routes}, tenant("D", policy.TenantSettings{Guarantee: 2}))
+			w := flexibleIdlePool{splitIdlePool{fakePool: r.pool}}
+			r.core.Connect(queuedKeys{r.source}, w)
+			for _, id := range []string{"x", "y"} {
+				w.add(id, "D")
+				r.source.addTask("D", "p", id, "issue:"+id, "d", 0)
+				r.dispatch()
+				if r.next(id) != id {
+					t.Fatal("setup", id)
+				}
+			}
+			for _, id := range []string{"x", "y"} {
+				if id != last {
+					r.core.TaskEnded(id, id, "done")
+				}
+			}
+			r.mu.Lock()
+			r.now = r.now.Add(time.Second)
+			r.mu.Unlock()
+			r.core.TaskEnded(last, last, "done")
+			r.source.addTask("D", "p", "first", "issue:first", "d", -time.Second)
+			r.source.addTask("D", "q", "second", "issue:second", "d", 0)
+			r.dispatch()
+			if got := r.next("y"); got != "first" {
+				t.Fatalf("first claim on y got %q", got)
+			}
+			r.dispatch()
+			_, b := w.snapshot()
+			x := r.next("x")
+			if x != "second" || len(b) != 0 {
+				t.Fatal("x", x, b)
+			}
+		})
+	}
+}
