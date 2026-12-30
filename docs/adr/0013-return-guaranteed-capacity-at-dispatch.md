@@ -24,7 +24,7 @@ Keep the existing configuration, dispatch record and service API. Apply these ru
 
 The registration and parallel return regressions failed on `9f670bf`. The cross-backing regression failed before `5527286`. With quota one, a GPU claim in flight blocks a second claim and further reclamation when CPU capacity arrives. An empty GPU result permits another decision.
 
-The fixed `contention` plan has 302 tasks, 9,102.18 pod-seconds, budget 10, warm target 2, 5 s startup and a leader kill at +480 s. Each valid second in [135, 600) with a queue counts. The independent oracle keeps max(reserved, running) for a workspace without a queue, grants effective guarantees to the rest, then distributes remaining capacity by weight up to demand and quota. For each workspace at least 95% of samples must have |occupied − entitlement| ≤ 1 and the absolute signed mean must be ≤ 0.5. Maximum queue-to-claim wait is 360 s except E at 600 s.
+The paired runs used separate private clusters. Timings include asynchronous service and shared host effects. The fixed `contention` plan has 302 tasks, 9,102.18 pod-seconds, budget 10, warm target 2, 5 s startup and a leader kill at +480 s. Each valid second in [135, 600) with a queue counts. The independent oracle keeps max(reserved, running) for a workspace without a queue, grants effective guarantees to the rest, then distributes remaining capacity by weight up to demand and quota. For each workspace at least 95% of samples must have |occupied − entitlement| ≤ 1 and the absolute signed mean must be ≤ 0.5. Maximum queue-to-claim wait is 360 s except E at 600 s.
 
 | Workspace | Within one at 9f670bf → 5527286 | Candidate mean | Maximum wait in seconds |
 |---|---:|---:|---:|
@@ -38,7 +38,22 @@ The fixed `contention` plan has 302 tasks, 9,102.18 pod-seconds, budget 10, warm
 
 In the candidate's scoring window, 135 claims succeeded. None of the low samples had unbound warm supply. At +258.983 s B took a sixth pod while A had no queue and C was capped. A's subsequent backlog changed the target at +262 s with all ten busy. At +281 s D needed a pod. C reused its own idle pod at +286.878 s. The replacement became ready at +290.983 s and D requested it 2 ms later. E's first retirement at +305.382 s led to an E claim at +310.993 s. Its seven high samples came from a falling target with no new E claim. Two warm claims went to E before C and B registered on those pods by 0.646 and 0.139 ms. A tick can still race registration. Delaying all ticks would charge every dispatch for a possible future registration.
 
-After the first 600 s, even ideal dispatch could no longer meet C’s wait bound. Each claim occupies one slot through completion. Credit every C task with all elapsed service since its start, up to its planned duration. Drop the two largest remaining durations because two tasks can still be in progress at the final claim deadline (+959 s). The other work needs 847.72 pod-seconds while quota two allows only 718. Meeting the deadline requires at least 129.72 more pod-seconds before +600 s or a different service or quota constraint. This bound depends on the observed prefix.
+## What can still be met after +600 s?
+
+Freeze the observed prefix through +600 s. In this one-slot profile each claim consumes a slot through completion, including while waiting to start. Use each task's recorded Multica creation second plus 360 s (B and C) or 600 s (E) as its last allowed claim time. B arrivals span +4 to +647, C +32 to +599 and E is the +300 burst. Include only jobs due by the cutoff being tested. For each such job with planned duration `p` and observed start `s`, give full credit for elapsed service. Assume zero future startup, registration and failover cost.
+
+```text
+remaining = max(0, p - max(0, 600 - s))
+required = sum(remaining) - sum(the m largest remaining values)
+shortfall = required - m * (deadline - 600)
+```
+
+At most `m` claims can still be unfinished at that deadline. Dropping the largest remaining jobs gives the most optimistic bound, even if those jobs would have arrived too late to run first.
+
+* All 56 C jobs are due by +959. With quota two, dropping two leaves 847.72 pod-seconds against 2 × 359 = 718, a shortfall of **129.72**.
+* By +901, 80 B, 49 C and 50 E jobs are due. A retains at least one of ten slots, so even ignoring D and allowing nine unfinished jobs leaves 2,831.57 pod-seconds against 9 × 301 = 2,709, a shortfall of **122.57**.
+
+The sets overlap. Do not add the deficits. These are necessary conditions for this prefix only. A different schedule must recover service earlier or change the resource or wait contract. Replay found no higher-ranked registered eligible tenant passed over on the selected pod. That does not prove all earlier schedules infeasible. For an earlier-dispatch candidate, rerun the same pinned plan and all original gates, verify the per-issue arrivals and durations with `python3 "$FIXTURE/validate.py" "$BASE_RESULTS" "$RESULTS"`, then recompute both bounds with `python3 "$FIXTURE/deadline.py" "$RESULTS"` against the new start times. A nonpositive bound alone does not establish a pass.
 
 ## Alternatives and rollback
 
