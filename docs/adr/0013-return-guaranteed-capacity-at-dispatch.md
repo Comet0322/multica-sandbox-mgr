@@ -34,7 +34,9 @@ The paired runs used separate private clusters. Timings include asynchronous ser
 | D | 93.53% → 162/184 (88.04%) | −0.336 | 57.26 → 61.90 |
 | E | 91.87% → 263/282 (93.26%) | −0.125 | 623.57 → 626.21 |
 
-**The original acceptance gate fails.** These are individual runs with the same planned arrivals and durations. Timing varies. 1095.35AL_STATS
+**The original acceptance gate fails.** These are individual runs with the same planned arrivals and durations. Timing varies. A, B, D and E missed the 95% threshold. B, C and E exceeded their maximum waits. All 302 tasks ran exactly once with no failures or interruptions. Live pods peaked at 10 and C peaked at 2. No reserved capacity was breached in 1,097 samples. The last completion was at +1,095.35 s, 447.61 s after the last arrival (limit 480 s). Takeover took 15.70 s (limit 20 s).
+
+The longest wait for a reserved slot was 1.0/30 s (observed/limit). The longest return of a lent slot took 11.0/70 s across ten requests. The longest wait for the next claim while below entitlement was 27.9/90 s.
 
 In the candidate's scoring window, 135 claims succeeded. None of the low samples had unbound warm supply. At +258.983 s B took a sixth pod while A had no queue and C was capped. A's subsequent backlog changed the target at +262 s with all ten busy. At +281 s D needed a pod. C reused its own idle pod at +286.878 s. The replacement became ready at +290.983 s and D requested it 2 ms later. E's first retirement at +305.382 s led to an E claim at +310.993 s. Its seven high samples came from a falling target with no new E claim. Two warm claims went to E before C and B registered on those pods by 0.646 and 0.139 ms. A tick can still race registration. Delaying all ticks would charge every dispatch for a possible future registration.
 
