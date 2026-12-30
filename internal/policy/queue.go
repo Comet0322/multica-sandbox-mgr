@@ -456,17 +456,7 @@ func (p *Policy) reserveIdle(tenant string, keep int, kinds []Kind, requested Ki
 			idle = append(idle, pd)
 		}
 	}
-	demand := map[Kind]int{}
-	for _, k := range kinds {
-		if l := p.pending[Target{tenant, k}]; l != nil && !p.clean(k) {
-			demand[k] = len(l.queued)
-		}
-	}
-	for _, r := range p.inFlight {
-		if r.target.Tenant == tenant && demand[r.target.Kind] > 0 {
-			demand[r.target.Kind]--
-		}
-	}
+	demand := p.queuedPodDemand(tenant, kinds, true)
 	saved := map[*podState]bool{}
 	for pd := range p.matchWarm(tenant, kinds, demand, idle, n) {
 		saved[pd] = true
@@ -626,6 +616,60 @@ func (p *Policy) Wanted(tenants []string, kinds []Kind) int {
 	return total
 }
 
+// queuedPodDemand counts a shared key once on each backing, across
+// sibling kinds. A held owner can need a slot to resume but does not
+// need a different idle pod reserved for its files.
+func (p *Policy) queuedPodDemand(tenant string, kinds []Kind, idleOnly bool) map[Kind]int {
+	type issue struct{ runtime, key string }
+	seen := map[issue]bool{}
+	for _, pd := range p.pods {
+		if pd.tenant == tenant && p.shared(pd.key) && (idleOnly || !pd.phase.Paused()) {
+			seen[issue{p.cfg.Routes[pd.kind].Runtime, pd.key}] = true
+		}
+	}
+	// As in claimOrder, an in-flight claim accounts for the head of
+	// its list. Mark that key before considering any sibling kind.
+	claimed := map[Kind]int{}
+	for _, r := range p.inFlight {
+		if r.target.Tenant != tenant {
+			continue
+		}
+		k := r.target.Kind
+		if l := p.pending[r.target]; l != nil && claimed[k] < len(l.queued) {
+			if key := l.queued[claimed[k]].Key; p.shared(key) {
+				seen[issue{p.cfg.Routes[k].Runtime, key}] = true
+			}
+			claimed[k]++
+		}
+	}
+	demand := map[Kind]int{}
+	for _, k := range kinds {
+		tg := Target{tenant, k}
+		if p.cfg.Now().Before(p.backoff[p.retryTarget(tg)]) {
+			continue
+		}
+		l := p.pending[tg]
+		if l == nil {
+			continue
+		}
+		for _, q := range l.queued[claimed[k]:] {
+			shared := p.shared(q.Key)
+			if idleOnly && !p.canReuseIdle(k, shared) {
+				continue
+			}
+			if shared {
+				id := issue{p.cfg.Routes[k].Runtime, q.Key}
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+			}
+			demand[k]++
+		}
+	}
+	return demand
+}
+
 // wanted also reports one tenant's demand after matching its compatible
 // warm pods. The caller supplies the kinds sharing one runtime.
 func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, need int, preferred *podState) {
@@ -634,10 +678,6 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 		kinds = slices.Clone(kinds)
 		copy(kinds[1:i+1], kinds[:i])
 		kinds[0] = target.Kind
-	}
-	inFlight := map[Target]int{}
-	for _, r := range p.inFlight {
-		inFlight[r.target]++
 	}
 	if len(kinds) == 0 {
 		return 0, 0, nil
@@ -658,36 +698,13 @@ func (p *Policy) wanted(tenants []string, kinds []Kind, target Target) (total, n
 			continue
 		}
 		queued := 0
-		seen := map[string]bool{}
-		for _, pd := range p.pods {
-			if p.same(pd.kind, kinds[0]) && pd.tenant == t && !pd.phase.Paused() && p.shared(pd.key) {
-				seen[pd.key] = true
+		for k, n := range p.queuedPodDemand(t, kinds, false) {
+			if !p.clean(k) {
+				n = max(n-p.idlePods(t, k), 0)
 			}
-		}
-		for _, k := range kinds {
-			if p.cfg.Now().Before(p.backoff[p.retryTarget(Target{t, k})]) {
-				continue
-			}
-			if l := p.pending[Target{t, k}]; l != nil {
-				// A burst for one shared key needs at most one new pod.
-				n := 0
-				for _, q := range l.queued {
-					if p.shared(q.Key) {
-						if seen[q.Key] {
-							continue
-						}
-						seen[q.Key] = true
-					}
-					n++
-				}
-				n = max(n-inFlight[Target{t, k}], 0)
-				if !p.clean(k) {
-					n = max(n-p.idlePods(t, k), 0)
-				}
-				queued += n
-				if t == tenant {
-					byKind[k] += n
-				}
+			queued += n
+			if t == tenant {
+				byKind[k] += n
 			}
 		}
 		if s.Quota > 0 {

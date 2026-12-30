@@ -420,7 +420,7 @@ func (p splitIdlePool) Pods() []core.PodInfo {
 
 func (p splitIdlePool) CanClaim(id, tenant string, k policy.Kind) bool {
 	if tenant == "D" {
-		return id == "x" && k == "p" || id == "y" && k == "q" && !p.unready
+		return (id == "x" || id == "z") && k == "p" || id == "y" && k == "q" && !p.unready
 	}
 	return k == "p"
 }
@@ -483,6 +483,89 @@ func TestReturnUsesSurplusAcrossIdleKinds(t *testing.T) {
 			}
 			if got := r.next(tc.donor); got != "return" {
 				t.Fatalf("B got %q", got)
+			}
+		})
+	}
+}
+
+type queuedKeys struct{ *fakeSource }
+
+func (s queuedKeys) Pending(ctx context.Context, tenant string, k policy.Kind) ([]policy.Pending, error) {
+	list, err := s.fakeSource.Pending(ctx, tenant, k)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range list {
+		for _, task := range s.queues[tenant] {
+			if task.ID == list[i].ID {
+				list[i].Key = task.Key
+				break
+			}
+		}
+	}
+	return list, err
+}
+
+func TestReturnReservesIdlePerIssue(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		active bool
+		issues []string
+	}{
+		{"single", false, []string{"s"}},
+		{"siblings", false, []string{"s", "s"}},
+		{"active owner", true, []string{"s"}},
+		{"different issues", false, []string{"s", "t"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, core.Config{Kinds: []policy.Kind{"p", "q"}, TaskSlots: 2, MaxPods: 4, SharedKey: func(k string) bool { return strings.HasPrefix(k, "issue:") }},
+				tenant("A", policy.TenantSettings{}), tenant("D", policy.TenantSettings{Guarantee: 2}), tenant("B", policy.TenantSettings{Guarantee: 2, LendingLimit: 2}))
+			r.core.Connect(queuedKeys{r.source}, splitIdlePool{fakePool: r.pool})
+			for _, id := range []string{"x", "z", "y"} {
+				k, key := policy.Kind("p"), "issue:"+id
+				if id == "y" {
+					k = "q"
+				}
+				if id == "x" && tc.active {
+					key = "issue:s"
+				}
+				r.pool.add(id, "B", "D")
+				r.source.addTask("D", k, id, key, "dan", 0)
+				r.dispatch()
+				if got := r.next(id); got != id {
+					t.Fatalf("setup %s got %q", id, got)
+				}
+				r.core.TaskRunning(id, id)
+			}
+			r.pool.add("a", "A")
+			r.source.addTask("A", "p", "a", "issue:a", "alice", 0)
+			r.dispatch()
+			if got := r.next("a"); got != "a" {
+				t.Fatal(got)
+			}
+			for _, id := range []string{"x", "z", "y"} {
+				if id != "x" || !tc.active {
+					r.core.TaskEnded(id, id, "done")
+				}
+			}
+			for i, key := range tc.issues {
+				r.source.addTask("D", "p", []string{"p1", "p2"}[i], "issue:"+key, "dan", 0)
+			}
+			r.source.addTask("D", "q", "q1", "issue:q1", "dan", -time.Second)
+			r.source.addTask("B", "p", "return", "issue:return", "bob", -time.Minute)
+			r.dispatch()
+			_, backs := r.pool.snapshot()
+			if len(backs) != 1 {
+				t.Fatalf("expected one retirement, got %v", backs)
+			}
+			if len(tc.issues) == 2 && tc.issues[0] != tc.issues[1] {
+				if !strings.HasPrefix(backs[0], "y ") {
+					t.Fatalf("distinct p issues need both idle pods: %v", backs)
+				}
+				return
+			}
+			r.dispatch()
+			if got := r.next("y"); got != "q1" {
+				t.Fatalf("q lost its only idle pod: %v", backs)
 			}
 		})
 	}
