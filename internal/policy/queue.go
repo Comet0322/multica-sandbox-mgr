@@ -241,11 +241,20 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if owner := p.pendingOwner(tg); owner != nil && owner.claim == nil && (owner.phase == PhaseRunning || take && owner.phase == PhaseLinger) {
 			pd = owner
 		}
-		if replacing[runtime] && (pd == nil || pd.phase != PhaseRunning) {
-			continue
-		}
 		if pd == nil && take && !p.clean(tg.Kind) {
 			pd = p.idlePod(tg.Tenant, tg.Kind, nil)
+		}
+		if replacing[runtime] {
+			// Waiting tasks already had first choice in placeWaiting.
+			// Reuse a tenant's idle pod for known queued work without
+			// taking a warm replacement or starting a held owner.
+			if pd == nil {
+				continue
+			}
+			reuse := pd.phase == PhaseIdle && p.pending[tg] != nil && !p.probing(tg) && p.pendingOwner(tg) == nil
+			if pd.phase != PhaseRunning && !reuse {
+				continue
+			}
 		}
 		if pd == nil && take {
 			pd = p.warmPod(tg.Tenant, tg.Kind, nil)
