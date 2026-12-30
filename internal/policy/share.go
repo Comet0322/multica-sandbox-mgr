@@ -144,6 +144,7 @@ func (p *Policy) keeps(g map[string]int) map[string]int {
 // weight.
 type share struct {
 	excess, weight int
+	belowGuarantee bool
 }
 
 func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
@@ -153,13 +154,23 @@ func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
 			starting++
 		}
 	}
-	return share{excess: p.occupiedPods(tenant) + starting - guarantees[tenant], weight: weightOf(p.tenants[tenant])}
+	occupied := p.occupiedPods(tenant)
+	return share{excess: occupied + starting - guarantees[tenant], weight: weightOf(p.tenants[tenant]), belowGuarantee: occupied < guarantees[tenant]}
 }
 
 // compareShares orders a before b when a would have less excess per unit of
 // weight than b after one more pod. Compared before the pod, a tenant of
 // weight 2 ties with one of weight 1 at half its excess.
 func compareShares(a, b share) int {
+	// A start limits further reclamation but cannot serve a task yet.
+	// In particular a start on another backing must not turn a returning
+	// lender into a borrower when compatible capacity becomes available.
+	if a.belowGuarantee != b.belowGuarantee {
+		if a.belowGuarantee {
+			return -1
+		}
+		return 1
+	}
 	return cmp.Compare((a.excess+1)*b.weight, (b.excess+1)*a.weight)
 }
 

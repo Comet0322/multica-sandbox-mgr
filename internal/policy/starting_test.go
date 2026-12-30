@@ -386,3 +386,50 @@ func TestReturningLenderCanRecoverTwoPodsInParallel(t *testing.T) {
 		}
 	}
 }
+
+func TestReturningLenderAcrossBackings(t *testing.T) {
+	cfg := policy.Config{MaxPods: 2, Runtime: func(id string) string { return id }, Routes: map[policy.Kind]policy.Route{"cpu": {Runtime: "x", Max: 1}, "gpu": {Runtime: "y", Max: 1}}}
+	p, err := policy.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setup(tenant("a", policy.TenantSettings{Weight: 3}), tenant("d", policy.TenantSettings{Guarantee: 1, LendingLimit: 1, Quota: 1}))(p)
+	p.PodRestored("x", policy.PodInfo{Tenant: "a", Kind: "cpu", Phase: policy.PhaseIdle})
+	p.PendingChanged("d", "cpu", []policy.Pending{queued("dx", 0, time.Hour)})
+	req := policy.ClaimRequest{Tenants: []string{"a", "d"}, Kinds: []policy.Kind{"cpu", "gpu"}, LivePods: 2, Capacity: map[string]policy.Capacity{"x": {Live: 1}, "y": {Live: 1}}, Exhausted: map[string]bool{"x": true, "y": true}}
+	if ds := p.RequestClaim(req); len(ds) != 1 || ds[0] != (policy.Delete{Pod: "x", Reason: "idle, its room taken for queued work"}) {
+		t.Fatalf("retirement: %v", ds)
+	}
+	req.Capacity["x"] = policy.Capacity{Live: 1, Starting: 1}
+	req.Starting = 1
+	p.PendingChanged("d", "gpu", []policy.Pending{queued("dy", 0, 0)})
+	p.PendingChanged("a", "gpu", []policy.Pending{queued("ay", 0, time.Minute)})
+	p.PodAcquired("y", "a", "d")
+	ds := p.RequestClaim(req)
+	if len(ds) != 1 {
+		t.Fatal(ds)
+	}
+	c, ok := ds[0].(policy.Claim)
+	if !ok || c.Tenant != "d" || c.Pod != "y" {
+		t.Fatalf("an unavailable CPU start displaced D on a ready GPU: %v", ds)
+	}
+
+	// The GPU claim now consumes D's quota, even before acknowledgement.
+	// The CPU replacement is still physical capacity, never a second claim.
+	req.Tenants = []string{"d"}
+	if ds := p.RequestClaim(req); len(ds) != 0 {
+		t.Fatalf("while starting: %v", ds)
+	}
+	req.Starting = 0
+	req.Capacity["x"] = policy.Capacity{Live: 1}
+	p.PodAcquired("x", "d")
+	if ds := p.RequestClaim(req); len(ds) != 0 {
+		t.Fatalf("GPU claim in flight: %v", ds)
+	}
+	p.ClaimReturned(c.ID, nil, false)
+	if ds := p.RequestClaim(req); len(ds) != 1 {
+		t.Fatalf("empty GPU claim did not release quota: %v", ds)
+	} else if next, ok := ds[0].(policy.Claim); !ok || next.Tenant != "d" || next.Pod != "x" {
+		t.Fatalf("expected CPU fallback, got %v", ds)
+	}
+}
