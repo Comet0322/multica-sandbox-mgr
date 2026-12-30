@@ -41,6 +41,7 @@ func (c *Core) TaskEnded(podID, taskID, reason string) {
 	owned := l != nil && l.PodID == podID && l.pod != nil && c.held[podID] == l.pod
 	if owned {
 		c.endTaskLocked(taskID, reason)
+		c.completions++
 	}
 	c.mu.Unlock()
 	if owned {

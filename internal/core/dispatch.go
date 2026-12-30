@@ -229,6 +229,16 @@ func (c *Core) readPending(ctx context.Context) {
 	}
 }
 
+// Drain a bounded batch serially. Each success consumes one notification.
+// Recheck capacity, store health and fair order before the next claim.
+func (c *Core) claimBatch(ctx context.Context, n int) {
+	for range n {
+		if ctx.Err() != nil || !c.claimRound(ctx) {
+			return
+		}
+	}
+}
+
 // claimRound asks the policy for a held pod to claim against and claims from
 // the tenant it picks, trying the next tenant when a claim returns nothing,
 // until a claim returns a task or the policy grants no more claims.
@@ -237,14 +247,17 @@ func (c *Core) readPending(ctx context.Context) {
 // made against a held pod, so every claimed task has somewhere to run. A
 // record that cannot be written stops every claim: a claimed task must be
 // in the record before a pod gets it.
-func (c *Core) claimRound(ctx context.Context) {
+func (c *Core) claimRound(ctx context.Context) bool {
 	if c.Flush(ctx) != nil {
-		return
+		return false
 	}
 	var tried []policy.Target
 	exhausted := map[string]bool{}
 	missedAt := map[string]int{}
 	for {
+		if ctx.Err() != nil {
+			return false
+		}
 		claimable := c.source.Claimable()
 		live, starting, capacity := c.livePods()
 		starts := func(runtime string) int {
@@ -262,17 +275,18 @@ func (c *Core) claimRound(ctx context.Context) {
 		}
 		c.mu.Lock()
 		order := c.servedLocked(claimable)
-		claim, acquire := c.applyLocked(c.policy.RequestClaim(policy.ClaimRequest{
+		req := policy.ClaimRequest{
 			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting,
-		}))
+		}
+		claim, acquire := c.applyLocked(c.policy.RequestClaim(req))
 		c.mu.Unlock()
 		c.settle(ctx)
 		if claim == nil {
 			if acquire == nil {
-				return
+				return false
 			}
-			if !c.acquire(ctx, acquire.Runtime) {
+			if !c.acquire(ctx, acquire.Runtime, req) {
 				exhausted[acquire.Runtime] = true
 				missedAt[acquire.Runtime] = starts(acquire.Runtime)
 			}
@@ -297,7 +311,7 @@ func (c *Core) claimRound(ctx context.Context) {
 			continue
 		}
 		c.placeClaimed(ctx, *claim, task)
-		return
+		return true
 	}
 }
 

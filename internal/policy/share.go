@@ -313,3 +313,35 @@ func (p *Policy) shares(reclaim bool) []ShareInfo {
 // LivePods is the number of live pods the policy last heard of (see
 // ClaimRequest.LivePods).
 func (p *Policy) LivePods() int { return p.livePods }
+
+// PartialRegistration reports whether a newly acquired warm pod would
+// give an extra slot to a tenant already at its target while another
+// claimant on this backing is missing a guarantee or at least two slots.
+// A claim is always ranked again after the registration window.
+func (p *Policy) PartialRegistration(id string, req ClaimRequest) bool {
+	pd := p.pods[id]
+	if pd == nil || pd.phase != PhaseWarm {
+		return false
+	}
+	var missing, extra bool
+	for _, s := range p.Shares() {
+		if s.Queued == 0 || !slices.Contains(req.Tenants, s.Tenant) {
+			continue
+		}
+		for _, k := range req.Kinds {
+			tg := Target{s.Tenant, k}
+			if !p.matches(id, k) || p.pending[tg] == nil || p.probing(tg) || !p.claimable(tg, req) {
+				continue
+			}
+			if pd.tenants[s.Tenant] && p.ready(pd, s.Tenant, k) {
+				if s.Occupied < s.Target {
+					return false
+				}
+				extra = true
+			} else if s.Occupied < s.GuaranteeInEffect || s.Target-s.Occupied >= 2 {
+				missing = true
+			}
+		}
+	}
+	return extra && missing
+}

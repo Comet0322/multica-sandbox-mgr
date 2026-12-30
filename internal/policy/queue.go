@@ -377,7 +377,8 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 	// guarantee, only replace unused idle capacity up to the weighted
 	// target. Starts for other tenants do not cover this tenant's work.
 	shared := false
-	if free := req.Starting - starting; free > 0 {
+	free := req.Starting - starting
+	if free > 0 {
 		// wanted combines sibling kinds. A start used by an earlier
 		// queue in this round cannot cover a second queue as well.
 		for t, n := range covered {
@@ -430,12 +431,26 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 	}
 	var best *podState
 	returning := !shared && g[tg.Tenant] > p.occupiedPods(tg.Tenant)+assigned
+	// Starting pods are supply for the whole backing. An idle pod
+	// should not renew a lease above its tenant's fair target when
+	// those starts still leave another tenant short.
+	excess := map[string]bool{}
+	if shared {
+		// Prefer reuse on a tie after allocating the remaining starts.
+		recipient := p.shareOf(tg.Tenant, g)
+		recipient.excess += free
+		recipient.belowGuarantee = false
+		for _, s := range p.Shares() {
+			excess[s.Tenant] = s.Queued > 0 && s.Occupied >= s.Target && s.Occupied >= s.GuaranteeInEffect &&
+				compareShares(p.shareOf(s.Tenant, g), recipient) > 0
+		}
+	}
 	reserved := map[string]map[*podState]bool{}
 	for _, pd := range p.sortedPods() {
 		if !p.same(pd.kind, tg.Kind) || pd.phase != PhaseIdle || pd.claim != nil {
 			continue
 		}
-		if shared && (pd.tenant == tg.Tenant || p.wants(pd.tenant)) {
+		if shared && (pd.tenant == tg.Tenant || p.wants(pd.tenant) && !excess[pd.tenant]) {
 			continue
 		}
 		if pd.tenant != tg.Tenant && keep[pd.tenant] > 0 {

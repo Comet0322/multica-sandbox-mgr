@@ -97,6 +97,7 @@ func (c *Core) PodServes(pod, tenant string) {
 	c.mu.Lock()
 	c.applyLocked(c.policy.PodRegistered(pod, tenant))
 	if c.policy.HasDemand(tenant) {
+		c.registrations[pod] = true
 		select {
 		case c.registered <- struct{}{}:
 		default:
@@ -111,7 +112,7 @@ func (c *Core) PodServes(pod, tenant string) {
 // A pod the pool no longer lends by the time it is recorded (a notification
 // for it arrived before the core knew it) is not recorded; that counts as an
 // acquisition, so the caller tries again.
-func (c *Core) acquire(ctx context.Context, runtime string) bool {
+func (c *Core) acquire(ctx context.Context, runtime string, req policy.ClaimRequest) bool {
 	id, err := c.pool.Acquire(ctx, runtime)
 	if err != nil {
 		if !errors.Is(err, ErrNoCapacity) {
@@ -132,9 +133,22 @@ func (c *Core) acquire(ctx context.Context, runtime string) bool {
 	c.held[id] = &pod{ID: id, Name: info.Name, seq: c.heldSeq, createdAt: info.CreatedAt, readyAt: c.now()}
 	tenants := c.pool.Tenants(id)
 	c.applyLocked(c.policy.PodAcquired(id, tenants...))
+	// A tick or completion can acquire a pod before the registration
+	// batch closes. Allow one short window for the missing tenant. Never
+	// hold the core lock while waiting for the registration callback.
+	var wait <-chan time.Time
+	if c.policy.PartialRegistration(id, req) {
+		wait = time.After(15 * time.Millisecond)
+	}
 	c.mu.Unlock()
 	c.log.Info("pod acquired", "pod_id", id, "name", info.Name, "workspaces", tenants)
 	c.settle(ctx)
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-ctx.Done():
+		}
+	}
 	return true
 }
 
