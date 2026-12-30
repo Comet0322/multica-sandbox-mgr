@@ -392,6 +392,7 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 		return p.hold(linger, p.cfg.Now(), "")
 	}
 	g := p.guarantees()
+	keep := p.keeps(g)
 	goesFirst := func(a, b *podState) bool {
 		aq, bq := len(p.Queued(a.tenant)) > 0, len(p.Queued(b.tenant)) > 0
 		if aq != bq {
@@ -412,6 +413,9 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 		if shared && (pd.tenant == tg.Tenant || p.wants(pd.tenant)) {
 			continue
 		}
+		if pd.tenant != tg.Tenant && p.keptIdle(pd, req.Kinds, keep[pd.tenant]) {
+			continue
+		}
 		if best == nil || goesFirst(pd, best) {
 			best = pd
 		}
@@ -424,6 +428,34 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 	return d
 }
 
+// A tenant may have no queue and still keep part of its guarantee.
+// Preserve a usable idle pod if removing it would leave too few ready
+// for any of its pool kinds. A start is not a ready substitute.
+func (p *Policy) keptIdle(pd *podState, kinds []Kind, keep int) bool {
+	if keep == 0 || !pd.tenants[pd.tenant] {
+		return false
+	}
+	n := keep - p.occupiedPods(pd.tenant)
+	if n <= 0 {
+		return false
+	}
+	for _, k := range kinds {
+		if p.clean(k) || !p.same(pd.kind, k) || !p.ready(pd, pd.tenant, k) {
+			continue
+		}
+		other := 0
+		for _, q := range p.sortedPods() {
+			if q != pd && q.phase == PhaseIdle && q.claim == nil && q.tenant == pd.tenant && q.tenants[q.tenant] && p.ready(q, q.tenant, k) {
+				other++
+			}
+		}
+		if other < n {
+			return true
+		}
+	}
+	return false
+}
+
 // targetGap charges each assigned replacement once against the
 // tenant-wide share, even if it is on a different backing.
 func (p *Policy) targetGap(tenant string) int {
@@ -433,7 +465,7 @@ func (p *Policy) targetGap(tenant string) int {
 			assigned++
 		}
 	}
-	for _, s := range p.Shares() {
+	for _, s := range p.shares(true) {
 		if s.Tenant == tenant {
 			return s.Target - s.Occupied - assigned
 		}

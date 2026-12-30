@@ -337,3 +337,60 @@ func TestReplacementAllowsOnlyPlaceableIdleClaims(t *testing.T) {
 		})
 	}
 }
+
+// A's existing work cannot be redistributed. D's idle pod covers its
+// non-lendable guarantee, so a single start covers all that B may take.
+func TestSharedReclaimKeepsExistingWorkAndReservedIdle(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		idle       string
+		lowerQuota bool
+	}{
+		{"reserved idle", "D", false},
+		{"other idle", "A", false},
+		{"running above new quota", "A", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := tenant("D", policy.TenantSettings{Guarantee: 1})
+			b := tenant("B", policy.TenantSettings{})
+			r := newRig(t, core.Config{MaxPods: 5}, tenant("A", policy.TenantSettings{}), d, b)
+			for _, id := range []string{"a1", "a2", "a3", "idle"} {
+				owner := "A"
+				if id == "idle" {
+					owner = tc.idle
+				}
+				r.pool.add(id, owner)
+				r.source.add(owner, id, "user", 0)
+				r.dispatch()
+				if got := r.next(id); got != id {
+					t.Fatalf("setup %s got %q", id, got)
+				}
+			}
+			r.core.TaskEnded("idle", "idle", "done")
+			if tc.lowerQuota {
+				r.core.SetTenants(context.Background(), []core.Tenant{tenant("A", policy.TenantSettings{Quota: 1}), d, b})
+			}
+			r.pool.add("new", "B")
+			r.pool.find("new").state = core.PodStarting
+			for _, id := range []string{"b1", "b2", "b3", "b4"} {
+				r.source.add("B", id, "bob", 0)
+			}
+			r.dispatch()
+			if _, backs := r.pool.snapshot(); len(backs) > 0 {
+				t.Fatalf("retired %v while only the start was available", backs)
+			}
+			r.pool.ready("new")
+			r.dispatch()
+			if r.next("new") == "" {
+				t.Fatal("B missed the start")
+			}
+			if tc.idle == "D" {
+				r.source.add("D", "return", "dan", 0)
+				r.dispatch()
+				if got := r.next("idle"); got != "return" {
+					t.Fatalf("D lost its idle pod: %q", got)
+				}
+			}
+		})
+	}
+}

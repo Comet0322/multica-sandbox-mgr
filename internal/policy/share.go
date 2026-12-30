@@ -246,6 +246,13 @@ type ShareInfo struct {
 // (a task queued or a pod occupied), never past what that work can use: its
 // occupied pods plus its queued tasks, capped by its quota.
 func (p *Policy) Shares() []ShareInfo {
+	return p.shares(false)
+}
+
+// Reclamation can distribute only the slots that remain after running
+// work and claims in flight. Inventory still reports the fair target
+// without treating a borrower's current excess as an entitlement.
+func (p *Policy) shares(reclaim bool) []ShareInfo {
 	g := p.guarantees()
 	keep := p.keeps(g)
 	out := make([]ShareInfo, 0, len(p.tenants))
@@ -268,7 +275,10 @@ func (p *Policy) Shares() []ShareInfo {
 			demand[id] = min(demand[id], s.Quota)
 		}
 		target[id] = keep[id]
-		left -= keep[id]
+		if reclaim {
+			target[id] = max(target[id], info.Occupied)
+		}
+		left -= target[id]
 		out = append(out, info)
 	}
 	for left > 0 {

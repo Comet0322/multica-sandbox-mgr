@@ -482,3 +482,46 @@ func TestOneAnonymousStartCannotCoverTwoQueues(t *testing.T) {
 		}),
 	}})
 }
+
+func TestSharedReclaimKeepsCompatibleIdle(t *testing.T) {
+	for _, mode := range []string{"different runtime", "same runtime", "unready"} {
+		t.Run(mode, func(t *testing.T) {
+			cpuMax := 3
+			spare := policy.Kind("cpu")
+			if mode == "different runtime" {
+				spare = "gpu"
+				cpuMax = 2
+			}
+			p, err := policy.New(policy.Config{
+				MaxPods: 3,
+				Routes:  map[policy.Kind]policy.Route{"cpu": {Runtime: "cpu", Max: cpuMax}, "gpu": {Runtime: "gpu", Max: 1}},
+				Runtime: func(id string) string {
+					if id == "y" {
+						return string(spare)
+					}
+					return "cpu"
+				},
+				Ready: func(id, tenant string, k policy.Kind) bool { return id != "y" || mode != "unready" },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			setup(tenant("d", policy.TenantSettings{Guarantee: 1}), tenant("b", plain))(p)
+			p.PodRestored("x", policy.PodInfo{Tenant: "d", Kind: "cpu", Phase: policy.PhaseIdle})
+			p.PodRestored("y", policy.PodInfo{Tenant: "d", Kind: spare, Phase: policy.PhaseIdle})
+			p.PendingChanged("d", "cpu", nil)
+			p.PendingChanged("b", "cpu", []policy.Pending{queued("b1", 0, 0), queued("b2", 0, 0)})
+			req := policy.ClaimRequest{Tenants: []string{"b"}, Kinds: []policy.Kind{"cpu"}, LivePods: 3, Starting: 1, Capacity: map[string]policy.Capacity{"cpu": {Live: cpuMax, Starting: 1}, "gpu": {Live: 3 - cpuMax}}, Exhausted: map[string]bool{"cpu": true}}
+			ds := p.RequestClaim(req)
+			if mode == "different runtime" {
+				if len(ds) != 0 {
+					t.Fatalf("GPU idle cannot cover CPU reservation: %v", ds)
+				}
+			} else if len(ds) != 1 {
+				t.Fatalf("expected one spare, got %v", ds)
+			} else if d, ok := ds[0].(policy.Delete); !ok || (mode != "same runtime" && d.Pod != "y") {
+				t.Fatalf("lost the only usable idle: %v", ds)
+			}
+		})
+	}
+}
