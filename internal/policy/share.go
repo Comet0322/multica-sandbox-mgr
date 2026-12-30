@@ -244,7 +244,7 @@ type ShareInfo struct {
 // (its guarantee in effect, or its reserved part while it wants no pod), and
 // the rest goes by weight, one pod at a time, to the tenants that have work
 // (a task queued or a pod occupied), never past what that work can use: its
-// occupied pods plus its queued tasks.
+// occupied pods plus its queued tasks, capped by its quota.
 func (p *Policy) Shares() []ShareInfo {
 	g := p.guarantees()
 	keep := p.keeps(g)
@@ -264,6 +264,9 @@ func (p *Policy) Shares() []ShareInfo {
 		}
 		info.Queued = len(p.Queued(id))
 		demand[id] = info.Occupied + info.Queued
+		if s.Quota > 0 {
+			demand[id] = min(demand[id], s.Quota)
+		}
 		target[id] = keep[id]
 		left -= keep[id]
 		out = append(out, info)

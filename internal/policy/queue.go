@@ -212,6 +212,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	// A replacement that cannot take another tenant's reserved capacity
 	// must not prevent that tenant from claiming its own work.
 	replacing := map[string]bool{}
+	covered := map[Target]int{}
 	for _, ts := range p.waiting {
 		runtime := p.cfg.Routes[ts.Kind].Runtime
 		if replacing[runtime] || p.cfg.MaxPods > 0 && !p.mayTakePod(ts.Tenant) {
@@ -222,7 +223,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		if !local.NoCapacity {
 			return append(ds, Acquire{Runtime: runtime})
 		}
-		if d := p.makeRoom(Target{ts.Tenant, ts.Kind}, local); d != nil {
+		if d := p.makeRoom(Target{ts.Tenant, ts.Kind}, local, covered); d != nil {
 			return append(ds, d)
 		}
 	}
@@ -294,7 +295,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			if !req.NoCapacity {
 				return append(ds, Acquire{Runtime: runtime})
 			}
-			if d := p.roomFor(tg, req); d != nil {
+			if d := p.roomFor(tg, req, covered); d != nil {
 				return append(ds, d)
 			}
 			continue
@@ -317,23 +318,22 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 // pod and has none: when the target has a queued task no claim in flight
 // accounts for, and makeRoom finds the room is to be made. Nil when nothing
 // is to go.
-func (p *Policy) roomFor(tg Target, req ClaimRequest) Decision {
+func (p *Policy) roomFor(tg Target, req ClaimRequest, covered map[Target]int) Decision {
 	if p.probing(tg) || p.pending[tg] == nil {
 		return nil
 	}
-	return p.makeRoom(tg, req)
+	return p.makeRoom(tg, req, covered)
 }
 
 // makeRoom pauses a lingering pod, or else deletes an idle pod, for a
 // tenant's work: when the budget is
-// full, the pods starting do not cover the work in sight, and no unassigned
-// start is on its way, unless even assigning every start to this
-// tenant would leave guaranteed work uncovered. The idle pod
+// full, the pods starting do not cover the work in sight, and any unassigned
+// starts leave guaranteed or weighted demand uncovered. The idle pod
 // goes of a tenant with nothing queued first, then of the tenant that stands
 // highest (fair order's last), then the one idle longest. The lingering
 // pod paused is the one whose linger ends first. The pod that
 // starts in its room counts for the tenant. Nil when nothing is to go.
-func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
+func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) Decision {
 	starting, assigned := 0, 0
 	for _, t := range p.startingFor {
 		if p.same(t.Kind, tg.Kind) {
@@ -350,12 +350,29 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	// together, without letting another tenant's backlog justify a second
 	// retirement for work already covered.
 	total, need, _ := p.wanted(req.Tenants, req.Kinds, tg)
-	// An unassigned start normally gets first refusal. Count it once:
-	// one such pod cannot return two borrowed slots. Bound parallel
-	// retirements by both the guarantee gap and the usable work.
-	if req.Starting > starting {
-		gap := p.guarantees()[tg.Tenant] - p.occupiedPods(tg.Tenant)
-		if req.Starting >= min(gap, need) {
+	// Give anonymous starts on this backing first refusal. Beyond a
+	// guarantee, only replace unused idle capacity up to the weighted
+	// target. Starts for other tenants do not cover this tenant's work.
+	shared := false
+	if free := req.Starting - starting; free > 0 {
+		// wanted combines sibling kinds. A start used by an earlier
+		// queue in this round cannot cover a second queue as well.
+		for t, n := range covered {
+			if p.same(t.Kind, tg.Kind) {
+				if t.Tenant == tg.Tenant {
+					return nil
+				}
+				free -= n
+			}
+		}
+		gap := p.guarantees()[tg.Tenant] - p.occupiedPods(tg.Tenant) - assigned
+		if free >= gap {
+			shared = true
+			gap = max(gap, p.targetGap(tg.Tenant))
+		}
+		missing := min(gap, need-assigned)
+		if missing <= free {
+			covered[tg] = max(0, missing)
 			return nil
 		}
 	}
@@ -370,7 +387,7 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 			linger = pd
 		}
 	}
-	if linger != nil {
+	if linger != nil && !shared {
 		p.startingFor = append(p.startingFor, tg)
 		return p.hold(linger, p.cfg.Now(), "")
 	}
@@ -389,7 +406,13 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	}
 	var best *podState
 	for _, pd := range p.sortedPods() {
-		if p.same(pd.kind, tg.Kind) && pd.phase == PhaseIdle && pd.claim == nil && (best == nil || goesFirst(pd, best)) {
+		if !p.same(pd.kind, tg.Kind) || pd.phase != PhaseIdle || pd.claim != nil {
+			continue
+		}
+		if shared && (pd.tenant == tg.Tenant || p.wants(pd.tenant)) {
+			continue
+		}
+		if best == nil || goesFirst(pd, best) {
 			best = pd
 		}
 	}
@@ -399,6 +422,23 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest) Decision {
 	d := p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
 	p.startingFor = append(p.startingFor, tg)
 	return d
+}
+
+// targetGap charges each assigned replacement once against the
+// tenant-wide share, even if it is on a different backing.
+func (p *Policy) targetGap(tenant string) int {
+	assigned := 0
+	for _, t := range p.startingFor {
+		if t.Tenant == tenant {
+			assigned++
+		}
+	}
+	for _, s := range p.Shares() {
+		if s.Tenant == tenant {
+			return s.Target - s.Occupied - assigned
+		}
+	}
+	return 0
 }
 
 // full reports whether the budget has no room for another pod: by the

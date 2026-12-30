@@ -433,3 +433,52 @@ func TestReturningLenderAcrossBackings(t *testing.T) {
 		t.Fatalf("expected CPU fallback, got %v", ds)
 	}
 }
+
+// At +350 s of the two-namespace run, B had no guarantee, eleven queued
+// tasks and two anonymous starts. C was capped. A and D had idle pods and
+// empty queues, but the starts blocked every retirement for B.
+func TestSharedReclaimWithUnassignedStarts(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		quota int
+		want  []string
+	}{
+		{"one more weighted slot", 0, []string{"delete x (idle, its room taken for queued work)"}},
+		{"covered at quota", 2, nil},
+	} {
+		run(t, []scenario{{
+			name:  tc.name,
+			cfg:   budget(5),
+			setup: setup(tenant("a", policy.TenantSettings{Guarantee: 1}), tenant("b", policy.TenantSettings{Quota: tc.quota}), tenant("c", policy.TenantSettings{Quota: 1}), warmPod("x", "a"), warmPod("y", "a"), warmPod("z", "c")),
+			steps: steps(
+				runs(1, "x", poolTask("a1", "a", ""), "x"),
+				runs(2, "y", poolTask("a2", "a", ""), "y"),
+				runs(3, "z", poolTask("c1", "c", ""), "z"),
+				[]step{
+					{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+					{do: ended("a2"), want: []string{"end-lease a2 (done)"}},
+					{do: pending("a", policy.KindPool)},
+					{do: pending("b", policy.KindPool, queued("b1", 0, 0), queued("b2", 0, 0), queued("b3", 0, 0), queued("b4", 0, 0))},
+					{do: pending("c", policy.KindPool, queued("c2", 0, 0), queued("c3", 0, 0))},
+					{do: requestKinds(pool{live: 5, starting: 2, noCapacity: true}, poolOnly, nil, "b", "c"), want: tc.want},
+					{do: requestKinds(pool{live: 5, starting: 3, noCapacity: true}, poolOnly, nil, "b", "c")},
+				}),
+		}})
+	}
+}
+
+func TestOneAnonymousStartCannotCoverTwoQueues(t *testing.T) {
+	run(t, []scenario{{
+		name:  "the first queue can use the start, the second still needs room",
+		cfg:   budget(2),
+		setup: setup(tenant("a", plain), tenant("b", plain), tenant("c", plain), warmPod("x", "a")),
+		steps: steps(runs(1, "x", poolTask("a1", "a", ""), "x"), []step{
+			{do: ended("a1"), want: []string{"end-lease a1 (done)"}},
+			{do: pending("a", policy.KindPool)},
+			{do: pending("b", policy.KindPool, queued("b1", 0, 0))},
+			{do: pending("c", policy.KindPool, queued("c1", 0, 0))},
+			{do: requestKinds(pool{live: 2, starting: 1, noCapacity: true}, poolOnly, nil, "b", "c"), want: []string{"delete x (idle, its room taken for queued work)"}},
+			{do: requestKinds(pool{live: 2, starting: 2, noCapacity: true}, poolOnly, nil, "b", "c")},
+		}),
+	}})
+}
