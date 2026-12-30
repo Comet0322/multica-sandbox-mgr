@@ -394,3 +394,96 @@ func TestSharedReclaimKeepsExistingWorkAndReservedIdle(t *testing.T) {
 		})
 	}
 }
+
+type splitIdlePool struct {
+	*fakePool
+	split   bool
+	unready bool
+}
+
+func (p splitIdlePool) Pod(id string) (core.PodInfo, bool) {
+	pd, ok := p.fakePool.Pod(id)
+	pd.Runtime = "cpu"
+	if p.split && id == "y" {
+		pd.Runtime = "gpu"
+	}
+	return pd, ok
+}
+
+func (p splitIdlePool) Pods() []core.PodInfo {
+	pods := p.fakePool.Pods()
+	for i := range pods {
+		pods[i], _ = p.Pod(pods[i].ID)
+	}
+	return pods
+}
+
+func (p splitIdlePool) CanClaim(id, tenant string, k policy.Kind) bool {
+	if tenant == "D" {
+		return id == "x" && k == "p" || id == "y" && k == "q" && !p.unready
+	}
+	return k == "p"
+}
+
+func TestReturnUsesSurplusAcrossIdleKinds(t *testing.T) {
+	for _, tc := range []struct {
+		name                   string
+		split, unready, queued bool
+		donor                  string
+	}{
+		{"shared", false, false, false, "y"},
+		{"queued q", false, false, true, "x"},
+		{"separate", true, false, false, "x"},
+		{"no compatible spare", true, true, false, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes := map[policy.Kind]policy.Route{"p": {Runtime: "cpu", Max: 2}, "q": {Runtime: "cpu", Max: 2}}
+			if tc.split {
+				routes["p"] = policy.Route{Runtime: "cpu", Max: 1}
+				routes["q"] = policy.Route{Runtime: "gpu", Max: 1}
+			}
+			r := newRig(t, core.Config{Kinds: []policy.Kind{"p", "q"}, MaxPods: 2, Routes: routes}, tenant("D", policy.TenantSettings{Guarantee: 1}), tenant("B", policy.TenantSettings{Guarantee: 1, LendingLimit: 1}))
+			pool := splitIdlePool{fakePool: r.pool, split: tc.split}
+			r.core.Connect(r.source, pool)
+			for i, id := range []string{"x", "y"} {
+				r.pool.add(id, "D", "B")
+				r.source.addTask("D", []policy.Kind{"p", "q"}[i], id, "", "dan", 0)
+				r.dispatch()
+				if got := r.next(id); got != id {
+					t.Fatalf("setup %s got %q", id, got)
+				}
+			}
+			pool.unready = tc.unready
+			r.core.Connect(r.source, pool)
+			for _, id := range []string{"x", "y"} {
+				r.core.TaskEnded(id, id, "done")
+			}
+			if tc.queued {
+				r.source.addTask("D", "q", "next", "", "dan", 0)
+			}
+			r.source.addTask("B", "p", "return", "", "bob", -time.Minute)
+			r.dispatch()
+			_, backs := r.pool.snapshot()
+			if tc.donor == "" {
+				if len(backs) != 0 {
+					t.Fatalf("D lost its only ready pod: %v", backs)
+				}
+				return
+			}
+			if len(backs) != 1 || !strings.HasPrefix(backs[0], tc.donor+" ") {
+				t.Fatalf("retirements %v, want %s", backs, tc.donor)
+			}
+			r.pool.ready(tc.donor)
+			r.dispatch()
+			if tc.queued {
+				r.dispatch()
+				if got := r.next("y"); got != "next" {
+					t.Fatalf("D lost its q pod: %q", got)
+				}
+			}
+			if got := r.next(tc.donor); got != "return" {
+				t.Fatalf("B got %q", got)
+			}
+		})
+	}
+}

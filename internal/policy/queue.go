@@ -406,6 +406,8 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 		return a.since.Before(b.since)
 	}
 	var best *podState
+	returning := !shared && g[tg.Tenant] > p.occupiedPods(tg.Tenant)+assigned
+	reserved := map[string]map[*podState]bool{}
 	for _, pd := range p.sortedPods() {
 		if !p.same(pd.kind, tg.Kind) || pd.phase != PhaseIdle || pd.claim != nil {
 			continue
@@ -413,8 +415,13 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 		if shared && (pd.tenant == tg.Tenant || p.wants(pd.tenant)) {
 			continue
 		}
-		if pd.tenant != tg.Tenant && p.keptIdle(pd, req.Kinds, keep[pd.tenant]) {
-			continue
+		if pd.tenant != tg.Tenant && keep[pd.tenant] > 0 {
+			if _, ok := reserved[pd.tenant]; !ok {
+				reserved[pd.tenant] = p.reserveIdle(pd.tenant, keep[pd.tenant], req.Kinds, tg.Kind, returning)
+			}
+			if reserved[pd.tenant][pd] {
+				continue
+			}
 		}
 		if best == nil || goesFirst(pd, best) {
 			best = pd
@@ -428,32 +435,71 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int) D
 	return d
 }
 
-// A tenant may have no queue and still keep part of its guarantee.
-// Preserve a usable idle pod if removing it would leave too few ready
-// for any of its pool kinds. A start is not a ready substitute.
-func (p *Policy) keptIdle(pd *podState, kinds []Kind, keep int) bool {
-	if keep == 0 || !pd.tenants[pd.tenant] {
-		return false
-	}
-	n := keep - p.occupiedPods(pd.tenant)
+// A tenant keeps one aggregate reserve. Match its queued work first,
+// counting each ready idle pod once. To return a loan, an idle pod on
+// another backing can also preserve the donor's unused entitlement.
+func (p *Policy) reserveIdle(tenant string, keep int, kinds []Kind, requested Kind, returning bool) map[*podState]bool {
+	n := keep - p.occupiedPods(tenant)
 	if n <= 0 {
-		return false
+		return nil
 	}
+	if returning && len(p.cfg.Routes) > 0 {
+		kinds = nil
+		for k := range p.cfg.Routes {
+			kinds = append(kinds, k)
+		}
+		slices.Sort(kinds)
+	}
+	var idle []*podState
+	for _, pd := range p.sortedPods() {
+		if pd.phase == PhaseIdle && pd.claim == nil && pd.tenant == tenant && pd.tenants[tenant] {
+			idle = append(idle, pd)
+		}
+	}
+	demand := map[Kind]int{}
 	for _, k := range kinds {
-		if p.clean(k) || !p.same(pd.kind, k) || !p.ready(pd, pd.tenant, k) {
+		if l := p.pending[Target{tenant, k}]; l != nil && !p.clean(k) {
+			demand[k] = len(l.queued)
+		}
+	}
+	for _, r := range p.inFlight {
+		if r.target.Tenant == tenant && demand[r.target.Kind] > 0 {
+			demand[r.target.Kind]--
+		}
+	}
+	saved := map[*podState]bool{}
+	for pd := range p.matchWarm(tenant, kinds, demand, idle, n) {
+		saved[pd] = true
+	}
+	// Keep other backings first, then pods serving the requested kind.
+	// The replacement must come from the requested backing.
+	slices.Reverse(idle)
+	var order []Kind
+	for _, k := range kinds {
+		if !p.same(k, requested) {
+			order = append(order, k)
+		}
+	}
+	order = append(order, requested)
+	for _, k := range kinds {
+		if k != requested && p.same(k, requested) {
+			order = append(order, k)
+		}
+	}
+	for _, k := range order {
+		if p.clean(k) {
 			continue
 		}
-		other := 0
-		for _, q := range p.sortedPods() {
-			if q != pd && q.phase == PhaseIdle && q.claim == nil && q.tenant == pd.tenant && q.tenants[q.tenant] && p.ready(q, q.tenant, k) {
-				other++
+		for _, pd := range idle {
+			if len(saved) == n {
+				return saved
+			}
+			if !saved[pd] && p.ready(pd, tenant, k) {
+				saved[pd] = true
 			}
 		}
-		if other < n {
-			return true
-		}
 	}
-	return false
+	return saved
 }
 
 // targetGap charges each assigned replacement once against the
