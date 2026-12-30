@@ -166,3 +166,17 @@ SANDBOX_POOLS=[{"runtime":"multica-locked","warm":2,"max":15,"daemons":[{"id":"p
    ```
 
 v0.8.0 遇到 Kubernetes 配額拒建時，會暫時跳過該 namespace 30 秒。看到 Pod 已釋出卻尚未補位時，查 quota 使用量、service 事件、Pod 就緒及 daemon 註冊時間。 [v0.8.0 namespace 配額退避](https://github.com/Comet0322/sandbox-service/blob/v0.8.0/internal/engine/pods.go#L92) · [Manager 公司部署與驗證](../deploy/company/README.md)
+
+## 5. 草稿 77d1d9f 的實測紀錄
+
+在私有 kind 內使用 Multica v0.11.0 與 sandbox-service v0.8.0。以下來自同一 workspace 的 Multica `GET /api/runtimes`，ID 只列尾碼。
+
+| Multica Runtime 顯示名稱 | Runtime ID 尾碼 | Provider | 狀態 | Sandbox Service 背後的池 |
+| --- | --- | --- | --- | --- |
+| `Claude (E2E 00392251)` | `9f14317d` | `claude` | `online` | `multica` |
+| `Claude (E2E 00392251 Clean)` | `23d8fbdc` | `claude` | `online` | `multica` |
+| `Claude (Locked)` | `da579926` | `claude` | `online` | `multica-locked` |
+
+透過工作 lease 找到實際 sandbox，服務的 `extensions.runtime` 分別為 `multica` 與 `multica-locked`。當 `multica` 池滿載時，`Locked` 的工作仍在另一個池完成。這次使用真實 Multica 後端、sandbox-service 和 kind Pod，同時用開發測試 agent、測試模板及測試網路政策驗證註冊與路由。
+
+雙池整合測試 3／3 通過。重啟 Manager 後，三個 runtime ID 尾碼與上表一致，全部仍為 `online`。前兩個顯示名此時為 `Claude (Incumbent)`、`Claude (Incumbent Clean)`，第三個仍為 `Claude (Locked)`。原 issue 新派的工作也在 `multica-locked` 完成。
