@@ -259,3 +259,81 @@ func TestReturningLenderWakesOnRegistration(t *testing.T) {
 		})
 	}
 }
+
+type hintedSource struct {
+	*fakeSource
+	hint string
+}
+
+func (s hintedSource) Pending(ctx context.Context, tenant string, kind policy.Kind) ([]policy.Pending, error) {
+	tasks, err := s.fakeSource.Pending(ctx, tenant, kind)
+	for i := range tasks {
+		if s.hint != "" {
+			tasks[i].Key = s.hint + tasks[i].ID
+		}
+	}
+	return tasks, err
+}
+
+func TestReplacementAllowsOnlyPlaceableIdleClaims(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		kinds []policy.Kind
+		hint  string
+		reuse bool
+	}{
+		{"pool", []policy.Kind{policy.KindPool}, "issue:", true},
+		{"shared issue", bothKinds, "issue:", false},
+		{"unknown key", bothKinds, "", false},
+		{"changed hint", bothKinds, "chat:", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := core.Config{MaxPods: 5, Kinds: tc.kinds, SharedKey: func(k string) bool { return strings.HasPrefix(k, "issue:") }}
+			r := newRig(t, cfg, tenant("B", policy.TenantSettings{}), tenant("C", policy.TenantSettings{Quota: 2}))
+			for _, id := range []string{"x", "y"} {
+				r.pool.add(id, "C")
+				r.source.addTask("C", policy.KindPool, id, "", "charlie", 0)
+				r.dispatch()
+				if got := r.next(id); got != id {
+					t.Fatalf("got %q on %s", got, id)
+				}
+			}
+			for _, id := range []string{"b1", "b2", "b3"} {
+				r.pool.add(id, "B")
+				r.source.add("B", id, "bob", 0)
+				r.dispatch()
+			}
+			for _, id := range []string{"b1", "b2", "b3"} {
+				r.pool.lose(id)
+				r.core.PodLost(id, "gone")
+				r.pool.add("replacement-"+id, "B", "C")
+				r.pool.find("replacement-" + id).state = core.PodStarting
+			}
+			r.core.Connect(hintedSource{r.source, tc.hint}, r.pool)
+			for _, id := range []string{"x", "y"} {
+				r.core.TaskEnded(id, id, "done")
+			}
+			for _, id := range []string{"next", "more", "last"} {
+				r.source.add("C", id, "charlie", 0)
+			}
+			for range 3 {
+				r.dispatch()
+			}
+			want := 3
+			if tc.reuse {
+				want = 1
+			}
+			if n := len(r.source.queues["C"]); n != want {
+				t.Fatalf("C has %d upstream tasks left", n)
+			}
+			if tc.reuse && (r.next("x") == "" || r.next("y") == "") {
+				t.Fatal("idle claim stranded")
+			}
+			r.pool.ready("replacement-b1")
+			r.dispatch()
+			if got := r.next("replacement-b1"); got != "b1" {
+				t.Fatalf("replacement ran %q", got)
+			}
+		})
+	}
+}

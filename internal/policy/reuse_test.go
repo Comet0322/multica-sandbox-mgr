@@ -7,7 +7,11 @@ import (
 )
 
 func TestIdleWhileAnotherTenantWaits(t *testing.T) {
-	p, err := policy.New(policy.Config{MaxPods: 2})
+	cfg := policy.Config{MaxPods: 3, Routes: map[policy.Kind]policy.Route{
+		policy.KindPool:  {Runtime: "cpu", Max: 2},
+		policy.KindClean: {Runtime: "gpu", Max: 1, Clean: true},
+	}, Runtime: func(string) string { return "cpu" }, SharedKey: func(k string) bool { return k != "" }}
+	p, err := policy.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,8 +22,10 @@ func TestIdleWhileAnotherTenantWaits(t *testing.T) {
 	}
 	p.PodRestored("own", policy.PodInfo{Phase: policy.PhaseIdle, Kind: policy.KindPool, Tenant: "a"})
 	p.TaskRestored(poolTask("waiting", "b", ""))
-	p.PendingChanged("a", policy.KindPool, []policy.Pending{queued("next", 0, 0), queued("later", 0, 0)})
-	req := policy.ClaimRequest{Tenants: []string{"a", "b"}, Kinds: poolOnly, LivePods: 2, Starting: 1, NoCapacity: true}
+	next := queued("next", 0, 0)
+	next.Key = "issue:next"
+	p.PendingChanged("a", policy.KindPool, []policy.Pending{next, queued("later", 0, 0)})
+	req := policy.ClaimRequest{Tenants: []string{"a", "b"}, Kinds: poolOnly, LivePods: 2, Starting: 1, Capacity: map[string]policy.Capacity{"cpu": {Live: 2, Starting: 1}}, Exhausted: map[string]bool{"cpu": true}}
 	ds := p.RequestClaim(req)
 	if len(ds) != 1 {
 		t.Fatalf("idle pod blocked: %v", ds)
@@ -31,7 +37,7 @@ func TestIdleWhileAnotherTenantWaits(t *testing.T) {
 	if more := p.RequestClaim(req); len(more) != 0 {
 		t.Fatal(more)
 	}
-	task := poolTask("next", "a", "")
+	task := poolTask("next", "a", next.Key)
 	ds = p.ClaimReturned(c.ID, &task, false)
 	if len(ds) != 1 {
 		t.Fatal(ds)

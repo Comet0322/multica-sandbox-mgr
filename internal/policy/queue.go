@@ -251,7 +251,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			if pd == nil {
 				continue
 			}
-			reuse := pd.phase == PhaseIdle && p.pending[tg] != nil && !p.probing(tg) && p.pendingOwner(tg) == nil
+			// A claim can return a different key from the hint. The
+			// idle pod must be usable even if that key is shared.
+			reuse := pd.phase == PhaseIdle && p.canReuseIdle(tg.Kind, p.cfg.SharedKey != nil) &&
+				p.pending[tg] != nil && !p.probing(tg) && p.pendingOwner(tg) == nil
 			if pd.phase != PhaseRunning && !reuse {
 				continue
 			}

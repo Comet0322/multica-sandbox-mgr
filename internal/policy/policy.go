@@ -669,7 +669,7 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 	// others.
 	// When clean runtimes are enabled, a later clean task of the issue
 	// must never inherit an unrelated key's files.
-	if !p.clean(ts.Kind) && !(p.cleanEnabled(ts.Kind) && p.shared(ts.Key)) {
+	if p.canReuseIdle(ts.Kind, p.shared(ts.Key)) {
 		if pd := p.idlePod(ts.Tenant, ts.Kind, claimedOn); pd != nil {
 			return pd, nil
 		}
@@ -678,6 +678,10 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		return w, nil
 	}
 	return nil, nil
+}
+
+func (p *Policy) canReuseIdle(kind Kind, shared bool) bool {
+	return !p.clean(kind) && !(shared && p.cleanEnabled(kind))
 }
 
 func (p *Policy) ready(pd *podState, tenant string, kind Kind) bool {
