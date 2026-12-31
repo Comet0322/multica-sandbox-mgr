@@ -249,6 +249,8 @@ func TestAStoppedReplicaServesUntilTheDrainEnds(t *testing.T) {
 		if err != nil {
 			return false
 		}
+		// Consume the probe so the client can reuse the connection during drain.
+		_, _ = io.Copy(io.Discard, resp.Body)
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	})
