@@ -119,7 +119,7 @@ sbx() {
 		headers=(-H "X-Sandbox-Term: $term" -H "X-Sandbox-Scope: e2e-$run" -H "X-Sandbox-Runtime: $runtime")
 		path=/fenced$path
 	fi
-	curl -fsS -X "$1" "$remote/v1$path" "${headers[@]}" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"
+	curl --connect-timeout 10 -fsS -X "$1" "$remote/v1$path" "${headers[@]}" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"
 }
 # run_sandboxes prints this run's sandboxes in the sandbox service: ID and state.
 run_sandboxes() {
@@ -139,12 +139,15 @@ sandbox_live() { case $1 in Pending | Running | Pausing | Paused | Resuming) ret
 managed_pods() {
 	if [ -n "$remote" ]; then
 		local id st
-		run_sandboxes | while read -r id st; do sandbox_live "$st" && echo "$id"; done
+		run_sandboxes | while read -r id st; do if sandbox_live "$st"; then echo "$id"; fi; done || return 1
 		return 0
 	fi
 	k get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}'
 }
-no_managed_pods() { [ -z "$(managed_pods)" ]; }
+no_managed_pods() {
+	local listed
+	listed=$(managed_pods) && [ -z "$listed" ]
+}
 pod_exists() {
 	if [ -n "$remote" ]; then
 		sandbox_live "$(sbx GET "/sandboxes/$1" 2>/dev/null | jq -r '.status.state // empty')"

@@ -126,3 +126,17 @@ no_log_match 'bad' "$state/live"
 echo bad >>"$state/live"
 if no_log_match 'bad' "$state/live"; then exit 1; fi
 echo "PASS: require explicit branch absence and reject failed or empty log checks"
+sed -n '/^managed_pods() {/,/^}/p; /^no_managed_pods() {/,/^}/p' "$(dirname "$0")/lib.sh" >"$tmp/preflight"
+# shellcheck disable=SC1091
+. "$tmp/preflight"
+run_sandboxes() { printf '%s' "$fixture"; return "$rc"; }
+sandbox_live() { [[ $1 == Running ]]; }
+fixture='' rc=7
+if no_managed_pods; then exit 1; fi
+rc=0
+no_managed_pods
+fixture=$'one Terminated\n'
+no_managed_pods
+fixture=$'one Running\ntwo Terminated\n'
+if no_managed_pods; then exit 1; fi
+echo "PASS: a failed listing cannot certify an empty pool"

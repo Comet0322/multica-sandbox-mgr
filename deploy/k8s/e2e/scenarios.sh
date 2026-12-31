@@ -278,7 +278,9 @@ require_absent "$pl" resume <"$state/manager.log" || absence_failed "linger resu
 wait_for "$pl to be paused once its linger ends" 180 sandbox_paused "$pl"
 pass "linger: the key's next task ran on the running pod $pl at generation $genl, no resume; after the linger it was paused ($(($(date +%s) - lingered))s)"
 stop_manager
-start_manager
+# Keep both MCP task generations alive through the post-task log and
+# HOME checks. The budget scenario restarts with its own settings.
+start_manager SANDBOX_HOLD_LINGER=90s
 fi
 
 # --- skills and MCP ------------------------------------------------------------
@@ -295,13 +297,13 @@ without=$(make_agent without-skill-mcp "$rta" "$agent_env")
 bind_skill "$with" "$skill"
 bind_mcp "$with" "$server"
 s1=$(new_issue "skills and mcp" "$with")
-wait_tasks "$s1" 1 completed 180 >/dev/null
+ts1=$(wait_tasks "$s1" 1 completed 180)
 c=$(last_comment "$s1")
 case "$c" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the agent with its marker: $c" ;; esac
 case "$c" in *"; mcp mcp-echo: echo $marker (tools echo)"*) ;; *) fail "the agent did not get an answer from the bound MCP server: $c" ;; esac
 # The library entries reach nobody until bound: the agent without them sees neither.
 s2=$(new_issue "skills and mcp, nothing bound" "$without")
-wait_tasks "$s2" 1 completed 180 >/dev/null
+ts2=$(wait_tasks "$s2" 1 completed 180)
 c2=$(last_comment "$s2")
 case "$c2" in *"e2e-skill"* | *"mcp-echo"*) fail "the agent with nothing bound got the skill or the MCP server: $c2" ;; esac
 # The server's secret stays between Multica, the manager's relay and the pod's
@@ -309,7 +311,16 @@ case "$c2" in *"e2e-skill"* | *"mcp-echo"*) fail "the agent with nothing bound g
 for f in "$state/manager.log" "$state/audit.jsonl" "$state/pods-seen"; do
 	require_absent "$mcp_secret" <"$f" || absence_failed "MCP evidence"
 done
+check_mcp_owners() {
+	[ -n "$remote" ] || return 0
+	local task owner
+	for task in "$ts1" "$ts2"; do
+		owner=$(lease_pod "$task") || return 1
+		[ "$(sandbox_state "$owner")" = Running ] || return 1
+	done
+}
 if [ -n "$admin" ]; then
+	check_mcp_owners || absence_failed "MCP owners before reading"
 	privacy_pods >"$state/privacy-pods" || absence_failed "pod inventory"
 	npods=0
 	: >"$state/pod-logs"
@@ -321,6 +332,7 @@ if [ -n "$admin" ]; then
 		pod_files_with_secret "$ns" "$pod" >>"$state/pod-files-with-secret" 2>>"$state/pod-logs.err" || absence_failed "pod files"
 		pod_skill_file "$ns" "$pod" </dev/null >>"$state/skill-files"
 	done <"$state/privacy-pods"
+	check_mcp_owners || absence_failed "MCP owners after reading"
 	[ "$npods" -gt 0 ] || absence_failed "pod inventory"
 	require_absent "$mcp_secret" <"$state/pod-logs" || absence_failed "pod logs"
 	[ ! -s "$state/pod-files-with-secret" ] || absence_failed "pod files"
