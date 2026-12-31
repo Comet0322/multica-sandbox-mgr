@@ -1,6 +1,17 @@
 # Sandbox manager
 
-Runs Multica tasks one at a time per pod. Toward Multica it is one daemon: it registers each workspace's runtimes and claims their tasks with a bot account. Toward the pods it plays the Multica server, each pod running Multica's stock daemon with one task slot. The pods come from the sandbox service (`SANDBOX_SERVICE_URL`), or the manager creates them itself through the Kubernetes API from a pod template. Two replicas run, one leading, elected in Postgres, where the record of every task dispatched also lives; the other forwards what reaches it to the leader.
+Runs one Multica task at a time per pod. A bot account can register several
+daemon identities in each workspace. In sandbox-service mode, set
+`SANDBOX_POOLS` to give each runtime a separate warm target and capacity.
+The service controls which namespaces each runtime uses. See the
+[v0.6.0 deployment guide (繁體中文)](docs/MIGRATION-v0.6.0.md) for a
+two-runtime example and the namespace limits. For a shared 20-pod pool,
+see [one runtime across two namespaces](docs/SHARED-NAMESPACES.md).
+
+Leave `SANDBOX_POOLS` unset to keep single-runtime settings or use a
+Kubernetes pod template. Each pod runs Multica's stock daemon with one
+task slot. Postgres stores the dispatch record and elects one of two
+manager replicas. The other forwards requests to the leader.
 
 The sandbox gateway (`gateway/`, its own Go module) serves the pods of a locked runtime, which reach nothing else but the manager and the company's package mirror: it identifies the task by the agent's Multica task token, gives the LLM through LiteLLM with the key of the member behind the task, git on the repositories of the issue's project within that member's own GitLab rights, and an MCP for merge requests and CI.
 
@@ -20,7 +31,7 @@ flowchart LR
         keys[("LLM key table<br/>kept by an administrator")]
     end
 
-    sandbox["Sandbox service v0.5.1"]
+    sandbox["Sandbox service v0.9.0"]
 
     subgraph sbx["Sandbox namespaces"]
         pod["Pod: Multica daemon<br/>+ agent CLI"]

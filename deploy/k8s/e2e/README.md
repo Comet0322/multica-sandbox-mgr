@@ -114,7 +114,7 @@ The scripts read these settings from the environment:
 | `E2E_KIND_CLUSTER` | `sandbox-dev` when `kind` lists it | The kind cluster the cannot-start scenario loads the missing image into, to see pods start again; unset with no kind cluster, that check is skipped. |
 | `E2E_DATABASE_URL` | a database of the run's own | The Postgres URL the manager keeps its dispatch record in. Unset, the run creates a database `sandbox_e2e_<run>` on the kind namespace's Postgres (`deploy/k8s/dev/manager-db.sh`), through the admin context, and drops it at the end. Set, it should be a database of the run's own. |
 | `E2E_OWNER_DEPLOYMENT` | `sandbox-e2e-owner` | The Deployment the manager runs with as `SANDBOX_POD_OWNER`; empty, or unreadable with the kubeconfig, runs without an owner. Only `sandbox-e2e-owner` is ever deleted. |
-| `E2E_ADMIN_CONTEXT`, `E2E_ADMIN_KUBECONFIG` | `kind-sandbox-dev` when present, `~/.kube/config` | A context that may delete and recreate `sandbox-e2e-owner`, for the owner scenario's deletion check, and run `psql` in the kind namespace's Postgres, for the run's database. |
+| `E2E_ADMIN_CONTEXT`, `E2E_ADMIN_KUBECONFIG` | `kind-sandbox-dev` when present, `~/.kube/config` | Required by scenarios for Pod logs and HOME checks. Remote MCP evidence requires the service’s /v1/live-pods endpoint for matching sandbox generations to Pod UIDs. A context that may delete and recreate `sandbox-e2e-owner`, for the owner scenario's deletion check, and run `psql` in the kind namespace's Postgres, for the run's database. |
 | `KEEP` | unset | `1` keeps the run's workspaces in Multica, and its database, for inspection. |
 
 For example:

@@ -510,3 +510,73 @@ func TestPruneLoop(t *testing.T) {
 		t.Errorf("log = %q, want it to hold %q", logs.String(), want)
 	}
 }
+
+// A task claimed earlier can wait longer to obtain its resume slot.
+func TestResumePlacementOrderAcrossPostgresTakeover(t *testing.T) {
+	u, _ := newSchema(t)
+	s := open(t, u)
+	now := at(10).Add(987 * time.Nanosecond)
+	newPolicy := func() *policy.Policy {
+		p, err := policy.New(policy.Config{Now: func() time.Time { return now }, HoldTimeout: time.Minute, SharedKey: func(string) bool { return true }})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.SetTenant("ws-1", policy.TenantSettings{}); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	resume := func(p *policy.Policy, id string) time.Time {
+		p.PodRestored(id, policy.PodInfo{Tenant: "ws-1", Kind: policy.KindPool, Phase: policy.PhaseHeld, Key: id})
+		p.TaskRestored(policy.Task{Tenant: "ws-1", Kind: policy.KindPool, ID: id, Key: id})
+		info, _ := p.Pod(id)
+		if info.Phase != policy.PhaseRunning || info.Since.IsZero() {
+			t.Fatalf("not placed: %v", info)
+		}
+		return info.Since
+	}
+	p := newPolicy()
+	first, second := resume(p, "z"), resume(p, "a")
+	if !first.Equal(at(10)) || !second.Equal(first.Add(time.Microsecond)) {
+		t.Fatal(first, second)
+	}
+	p.TaskRestored(policy.Task{Tenant: "ws-1", Kind: policy.KindPool, ID: "sibling", Key: "z"})
+	var pods []core.PodRow
+	var tasks []core.TaskRow
+	for _, id := range []string{"a", "z", "sibling"} {
+		row := task(id, core.TaskPlaced, at(len(tasks)))
+		row.Key, row.PodID = id, id
+		row.Payload = []byte("{}")
+		if id == "sibling" {
+			row.Key, row.PodID = "z", "z"
+		} else {
+			info, _ := p.Pod(id)
+			pods = append(pods, core.PodRow{ID: id, Tenant: info.Tenant, Kind: info.Kind, Key: id, Phase: info.Phase, Since: info.Since})
+		}
+		tasks = append(tasks, row)
+	}
+	write(t, s, pods, tasks)
+	if err := s.Release(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rec := load(t, open(t, u))
+	if len(rec.Tasks) != 3 || rec.Tasks[0].ID != "a" || len(rec.Pods) != 2 {
+		t.Fatal("lost records or wrong claim order")
+	}
+	now = at(-120)
+	p = newPolicy()
+	for _, row := range rec.Pods {
+		p.PodRestored(row.ID, policy.PodInfo{Task: row.ID, Phase: row.Phase, Since: row.Since, Key: row.Key, Tenant: row.Tenant, Kind: row.Kind})
+	}
+	p.RestoreSibling("z", policy.Task{ID: "sibling", Key: "z", Tenant: "ws-1", Kind: policy.KindPool}, false)
+	z, _ := p.Pod("z")
+	a, _ := p.Pod("a")
+	if !z.Since.Equal(first) || !a.Since.Equal(second) || !resume(p, "b").After(second) {
+		t.Fatal("takeover lost placement order", z.Since, a.Since)
+	}
+	p.TaskEnded("b", "done")
+	b, _ := p.Pod("b")
+	if !b.Since.Equal(now) || !b.Until.Equal(now.Add(time.Minute)) {
+		t.Fatal("ordering changed the hold timeout", b)
+	}
+}

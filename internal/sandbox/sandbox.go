@@ -116,9 +116,13 @@ func (s PodState) Holds() bool {
 
 // Held is a pod a previous run held, with whether it wanted it paused.
 type Held struct {
-	Runtime string
-	ID      PodID
-	Paused  bool
+	// ResumeAt orders pending resumes. ClaimedAt is the earliest
+	// outstanding claim, a fallback for records without placement order.
+	ResumeAt  time.Time
+	ClaimedAt time.Time
+	Runtime   string
+	ID        PodID
+	Paused    bool
 }
 
 // DefaultLostRetention is how long a lost pod stays listed before it is pruned.
@@ -126,7 +130,13 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
-	Runtime string
+	// ResumeDeferred marks a queued resume refused for lack of a fresh
+	// listing. Even if polling recovered since then, it did not prove full.
+	ResumeDeferred bool `json:"-"`
+	// ReservedDeletion marks a paused owner waiting for an accepted
+	// restore on a retiring slot omitted from the live pod count.
+	ReservedDeletion bool `json:"-"`
+	Runtime          string
 	// Registering is true only once the prior incarnation was confirmed
 	// paused and a resume was requested. Generation then identifies the
 	// successor, which may register before the next running listing.

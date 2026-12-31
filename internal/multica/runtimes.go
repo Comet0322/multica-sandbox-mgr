@@ -28,6 +28,7 @@ type Runtimes struct {
 
 	mu           sync.Mutex
 	registration json.RawMessage
+	revision     uint64
 	// gone are runtime IDs Multica said no longer exist; a pod that
 	// heartbeats one is told so, which makes its daemon register again.
 	gone map[string]bool
@@ -216,6 +217,7 @@ func (r *Runtimes) registerMore(ctx context.Context, body map[string]any) (json.
 func (r *Runtimes) store(raw json.RawMessage, runtimes []RuntimeRef) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.revision++
 	r.registration = raw
 	r.shared = false
 	for _, rt := range runtimes {
@@ -251,6 +253,7 @@ func (r *Runtimes) Drop(runtimeID string) bool {
 		r.gone = map[string]bool{}
 	}
 	r.gone[runtimeID] = true
+	r.revision++
 	r.registration = nil
 	r.shared = false
 	return true

@@ -95,6 +95,12 @@ func (f *Fleet) Pause(ctx context.Context, id PodID) error {
 	return fmt.Errorf("unknown sandbox %s", id)
 }
 
+// TryResumeAfterPause reserves capacity only on the owner's backing.
+func (f *Fleet) TryResumeAfterPause(id PodID) bool {
+	r := f.owner(id)
+	return r != nil && r.TryResumeAfterPause(id)
+}
+
 func (f *Fleet) Resume(ctx context.Context, id PodID) error {
 	if r := f.owner(id); r != nil {
 		return r.Resume(ctx, id)
@@ -178,3 +184,15 @@ func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
 }
 
 func (f *Fleet) LivePods(ctx context.Context) *LivePods { return f.livePods(ctx, f.Pod) }
+
+func (f *Fleet) ExpectResume(id PodID) {
+	if r := f.owner(id); r != nil {
+		r.ExpectResume(id)
+	}
+}
+
+func (f *Fleet) CancelResumeRetry(id PodID) {
+	if r := f.owner(id); r != nil {
+		r.CancelResumeRetry(id)
+	}
+}

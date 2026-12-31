@@ -54,9 +54,12 @@
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=absence.sh
+. "$(dirname "$0")/absence.sh"
 
+[ -n "$admin" ] || absence_failed "admin context required for MCP evidence"
 preflight
-trap teardown EXIT
+trap 'teardown || exit 1' EXIT
 trap 'exit 130' INT TERM
 
 step "bot account in two workspaces (departments a and b)"
@@ -247,7 +250,7 @@ pass "paused-restart: the restarted manager kept $px paused and resumed it (gene
 step "resume fallback: the paused sandbox ends, the key's next task gets a fresh one"
 wait_for "$px to be paused again" 60 sandbox_paused "$px"
 sbx DELETE "/sandboxes/$px" >/dev/null
-wait_for "the manager to forget $px" 60 sh -c "! curl -fsS '$ADMIN/v1/inventory' | jq -e --arg id '$px' '.pods[] | select(.id == \$id and .phase != \"failed\")' >/dev/null"
+wait_for "the manager to forget $px" 60 manager_forgot "$px"
 comment "$x" "after the sandbox ended"
 tx4=$(wait_tasks "$x" 4 completed 180)
 px4=$(lease_pod "$tx4")
@@ -272,11 +275,13 @@ comment "$l" "while it lingers"
 tl2=$(wait_tasks "$l" 2 completed 120)
 [ "$(lease_pod "$tl2")" = "$pl" ] || fail "the key's next task ran on $(lease_pod "$tl2"), want the lingering pod $pl"
 [ "$(sandbox_generation "$pl")" = "$genl" ] || fail "$pl went from generation $genl to $(sandbox_generation "$pl"): it was resumed"
-! grep '"msg":"paused pod resumed for its task"' "$state/manager.log" | grep -qF "$pl" || fail "the manager resumed $pl"
+require_absent "$pl" resume <"$state/manager.log" || absence_failed "linger resume log"
 wait_for "$pl to be paused once its linger ends" 180 sandbox_paused "$pl"
 pass "linger: the key's next task ran on the running pod $pl at generation $genl, no resume; after the linger it was paused ($(($(date +%s) - lingered))s)"
 stop_manager
-start_manager
+# Keep both MCP task generations alive through the post-task log and
+# HOME checks. The budget scenario restarts with its own settings.
+start_manager SANDBOX_HOLD_LINGER=90s
 fi
 
 # --- skills and MCP ------------------------------------------------------------
@@ -293,35 +298,40 @@ without=$(make_agent without-skill-mcp "$rta" "$agent_env")
 bind_skill "$with" "$skill"
 bind_mcp "$with" "$server"
 s1=$(new_issue "skills and mcp" "$with")
-wait_tasks "$s1" 1 completed 180 >/dev/null
+ts1=$(wait_tasks "$s1" 1 completed 180)
 c=$(last_comment "$s1")
 case "$c" in *"; skill e2e-skill (marker $marker)"*) ;; *) fail "the bound skill did not reach the agent with its marker: $c" ;; esac
 case "$c" in *"; mcp mcp-echo: echo $marker (tools echo)"*) ;; *) fail "the agent did not get an answer from the bound MCP server: $c" ;; esac
 # The library entries reach nobody until bound: the agent without them sees neither.
 s2=$(new_issue "skills and mcp, nothing bound" "$without")
-wait_tasks "$s2" 1 completed 180 >/dev/null
+ts2=$(wait_tasks "$s2" 1 completed 180)
 c2=$(last_comment "$s2")
 case "$c2" in *"e2e-skill"* | *"mcp-echo"*) fail "the agent with nothing bound got the skill or the MCP server: $c2" ;; esac
 # The server's secret stays between Multica, the manager's relay and the pod's
 # daemon: not in the manager's log, its audit log, or any pod's log.
-leaked=""
 for f in "$state/manager.log" "$state/audit.jsonl" "$state/pods-seen"; do
-	grep -qF "$mcp_secret" "$f" && leaked="$leaked $f"
+	require_absent "$mcp_secret" <"$f" || absence_failed "MCP evidence"
 done
-if [ -n "$admin" ]; then
-	npods=$(each_pod echo | grep -c . || true)
-	[ "$npods" -gt 0 ] || fail "no pod to look for the MCP secret in"
-	each_pod pod_logs >"$state/pod-logs" 2>"$state/pod-logs.err"
-	grep -qF "$mcp_secret" "$state/pod-logs" && leaked="$leaked pod-logs"
-	# Once the task is over, its mcp-config file is gone with the rest of the task.
-	each_pod pod_files_with_secret >"$state/pod-files-with-secret" 2>>"$state/pod-logs.err"
-	[ -s "$state/pod-files-with-secret" ] && leaked="$leaked $(tr '\n' ' ' <"$state/pod-files-with-secret")"
-	echo "the skill's file in the pod: $(each_pod pod_skill_file | head -n 1)"
-	logs="the logs ($(wc -l <"$state/pod-logs") lines) and HOME files of $npods pods"
-else
-	logs="pods (not checked: no admin context)"
-fi
-[ -z "$leaked" ] || fail "the MCP server's secret appears in:$leaked"
+privacy_pods >"$state/privacy-pods" || absence_failed "pod inventory"
+before=$(mcp_owners) || absence_failed "MCP owners before reading"
+npods=0
+: >"$state/pod-logs"
+: >"$state/pod-files-with-secret"
+while read -r ns pod uid; do
+	[ -n "$pod" ] && [ -n "$uid" ] || absence_failed "pod inventory"
+	npods=$((npods+1))
+	pod_uid_matches "$ns" "$pod" "$uid" || absence_failed "pod identity before reading"
+	pod_logs "$ns" "$pod" </dev/null >>"$state/pod-logs" 2>>"$state/pod-logs.err" || absence_failed "pod logs"
+	pod_files_with_secret "$ns" "$pod" >>"$state/pod-files-with-secret" 2>>"$state/pod-logs.err" || absence_failed "pod files"
+	pod_skill_file "$ns" "$pod" </dev/null >>"$state/skill-files"
+	pod_uid_matches "$ns" "$pod" "$uid" || absence_failed "pod identity after reading"
+done <"$state/privacy-pods"
+after=$(mcp_owners) && [ "$before" = "$after" ] || absence_failed "MCP owners after reading"
+[ "$npods" -gt 0 ] || absence_failed "pod inventory"
+require_absent "$mcp_secret" <"$state/pod-logs" || absence_failed "pod logs"
+[ ! -s "$state/pod-files-with-secret" ] || absence_failed "pod files"
+echo "the skill's file in the pod: $(head -n 1 "$state/skill-files")"
+logs="the logs ($(wc -l <"$state/pod-logs") lines) and HOME files of $npods pods"
 stop_mcp_echo
 pass "skills-and-mcp: the agent with the skill and MCP server bound saw 'skill e2e-skill (marker $marker)' and 'mcp mcp-echo: echo $marker'; the agent with none bound saw neither; the secret is not in the manager's log, its audit log or $logs"
 
@@ -402,7 +412,8 @@ ready=$(curl -sS -o "$state/readyz" -w '%{http_code}' "http://127.0.0.1:$pod_por
 	fail "/readyz = $ready $(cat "$state/readyz"), want 200 degraded: pods do not start"
 most=0
 for _ in $(seq 20); do
-	c=$(managed_pods | grep -c . || true)
+	listed=$(managed_pods) || absence_failed "broken pod inventory"
+	c=$(awk 'NF {n++} END {print n+0}' <<<"$listed")
 	[ "$c" -gt "$most" ] && most=$c
 	sleep 2
 done

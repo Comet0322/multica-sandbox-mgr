@@ -105,6 +105,10 @@ type RemoteService struct {
 }
 
 type remotePod struct {
+	expectedResumes int
+	retryTopUp      bool
+	retryUntil      time.Time
+
 	id        PodID
 	ticket    string
 	seq       uint64
@@ -135,6 +139,9 @@ type remotePod struct {
 	// after is the pausing pod whose room a resume waits for: the budget
 	// had no room for it, and that pod's pause frees one.
 	after PodID
+	// A returning donor can wait on a second release before its own
+	// pause has completed. Until then its physical pod is still live.
+	stillPausing bool
 }
 
 // pauseGaveWay reports whether a listing shows the sandbox back running
@@ -690,9 +697,18 @@ func (r *RemoteService) tick(ctx context.Context) {
 	if now.Before(r.wantUntil) {
 		want++
 	}
-	ready, live, waiting := 0, 0, 0
+	ready, live, waiting, expected := 0, 0, 0, 0
 	var free []*remotePod
 	for _, pd := range r.pods {
+		// Pausing and resuming pods already count toward live.
+		// A failed listing cannot authorize a resume. Give the core
+		// a bounded retry window starting with the first good listing.
+		if pd.retryTopUp && pd.retryUntil.IsZero() {
+			pd.retryUntil = now.Add(r.cfg.StartTimeout)
+		}
+		if (pd.expectedResumes > 0 || pd.retryTopUp && now.Before(pd.retryUntil)) && pd.state == PodPaused {
+			expected++
+		}
 		if pd.state == PodStarting || pd.state == PodFree {
 			ready++
 		}
@@ -724,7 +740,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 		r.log.Info("spare pod deleted", "pod", pd.id)
 	}
 	toCreate := 0
-	for ready+r.creating+toCreate < want && live+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
+	for ready+r.creating+toCreate < want && live+expected+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
 		toCreate++
 	}
 	// The first POST replays the outstanding key, even if demand fell.
@@ -864,11 +880,15 @@ func (r *RemoteService) followLocked(pd *remotePod, remote map[string]remoteSand
 			}
 		}
 	case PodResuming:
+		if state == remotePaused {
+			pd.stillPausing = false
+		}
 		switch {
 		case state == remoteRunning && (pd.gen >= pd.serveGen || pd.pauseGaveWay(sb)):
 			// A new incarnation runs, or the pause never happened and the
 			// one before still does: either way, files intact.
 			pd.transition = Retry{}
+			pd.after, pd.stillPausing = "", false
 			pd.state, pd.serveGen, pd.readyAt = PodHeld, pd.gen, now
 			r.log.Info("pod resumed", "pod", pd.id, "generation", pd.gen)
 		case r.cfg.Fenced && state == remoteRunning && pd.askedAt.IsZero() && now.Sub(pd.calledAt) > askAgain:
@@ -886,8 +906,6 @@ func (r *RemoteService) followLocked(pd *remotePod, remote map[string]remoteSand
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailResume, What: why, Advice: adviceRunAgain})
 			r.loseLocked(pd, why, now)
 			return stepLose, why
-		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
-			// Waits for the pause whose room it takes.
 		case state == remotePaused && !r.resumeFitsLocked(pd, remote):
 		// On adoption another live sandbox can still be giving way.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
@@ -1159,6 +1177,25 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 	return nil
 }
 
+// TryResumeAfterPause reserves a real pause before a warm pod gives way.
+// This performs no I/O. As in Resume, the listing must confirm the pause
+// and check capacity and revision before any resume request can be sent.
+func (r *RemoteService) TryResumeAfterPause(id PodID) bool {
+	defer r.lock()()
+	pd := r.pods[id]
+	if _, stale := r.retries["list"]; stale || !r.cfg.Fenced || r.term == "" || pd == nil || pd.state != PodPaused || r.roomLocked() {
+		return false
+	}
+	after := r.pausingFreeLocked()
+	if q := r.pods[after]; q == nil || q.state != PodPausing {
+		return false
+	}
+	pd.after = after
+	pd.transition = Retry{}
+	pd.state, pd.askedAt, pd.calledAt = PodResuming, time.Time{}, time.Time{}
+	return true
+}
+
 // Resume has a paused (or pausing) pod's sandbox resumed; the pod is held
 // and running again once the service lists the next incarnation running.
 // The service's answer comes through the listing, so Resume fails only for
@@ -1169,6 +1206,10 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	unlock := r.lock()
 	pd := r.pods[id]
+	expected := pd != nil && pd.expectedResumes > 0
+	if expected {
+		pd.expectedResumes--
+	}
 	switch {
 	case pd == nil || pd.state == PodLost:
 		unlock()
@@ -1180,8 +1221,33 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	pausing := pd.state == PodPausing
 	var after PodID
 	if _, stale := r.retries["list"]; stale {
+		if expected {
+			pd.retryTopUp, pd.retryUntil = true, time.Time{}
+		}
 		unlock()
 		return ErrNoRoom
+	}
+	pd.retryTopUp = false
+	if pausing && !r.roomLocked() {
+		for _, other := range r.pods {
+			if other.after != id {
+				continue
+			}
+			// X already occupies a slot. Y's earlier reservation on X
+			// must survive X returning. Charge Y once and let X wait
+			// for a separate release if it has not arrived yet.
+			if !r.roomExceptLocked(id) {
+				after = r.pausingFreeLocked()
+				if after == "" {
+					unlock()
+					return ErrNoRoom
+				}
+				pd.stillPausing = true
+			}
+			r.seq++
+			pd.seq = r.seq
+			break
+		}
 	}
 	if !pausing && !r.roomLocked() {
 		if after = r.pausingFreeLocked(); after == "" {
@@ -1231,8 +1297,13 @@ func (r *RemoteService) resumeFitsLocked(pd *remotePod, remote map[string]remote
 			continue
 		}
 		// A later placement may still have a live pod finishing its pause.
-		if o.state == PodResuming && o.askedAt.IsZero() && o.seq > pd.seq && remote[string(o.id)].Status.State == remotePaused {
-			continue
+		if o.state == PodResuming && o.askedAt.IsZero() && remote[string(o.id)].Status.State == remotePaused {
+			// A waiting owner and its still-live donor occupy only one
+			// slot. Keep released reservations ahead of an owner trying
+			// to use an unrelated slot while its donor is still running.
+			if r.donorLiveLocked(o) || !r.donorLiveLocked(pd) && o.seq > pd.seq {
+				continue
+			}
 		}
 		n++
 	}
@@ -1243,12 +1314,20 @@ func (r *RemoteService) resumeFitsLocked(pd *remotePod, remote map[string]remote
 // but the lost and the paused) and the creates under way leave room in the
 // budget. Every pod start, create or resume, asks it under r.mu, so the
 // budget holds however the starts interleave. Callers hold r.mu.
-func (r *RemoteService) roomLocked() bool {
+func (r *RemoteService) roomLocked() bool { return r.roomExceptLocked("") }
+
+func (r *RemoteService) roomExceptLocked(id PodID) bool {
 	n := r.reservedLocked()
 	for _, pd := range r.pods {
-		if pd.state != PodLost && pd.state != PodPaused {
-			n++
+		if pd.id == id || pd.state == PodLost || pd.state == PodPaused {
+			continue
 		}
+		// Other owners still waiting on live donors are represented
+		// by those donors. Keep physical admission conservative.
+		if id != "" && pd.state == PodResuming && pd.after != id && !pd.stillPausing && r.donorLiveLocked(pd) {
+			continue
+		}
+		n++
 	}
 	return n < r.cfg.MaxPods
 }
@@ -1279,28 +1358,17 @@ func (r *RemoteService) pausingFreeLocked() PodID {
 	return first.id
 }
 
-// afterPausedLocked reports whether the room a waiting resume was promised
-// is free: the pod it waits for is paused or gone, or, if that pod runs on
-// after all, the budget has room beside the waiting pod itself. Callers
-// hold r.mu.
-func (r *RemoteService) afterPausedLocked(pd *remotePod) bool {
-	if r.deleting[pd.after] {
+// donorLiveLocked reports whether the pending pause or deletion is
+// still charged to capacity. A resume may take an earlier confirmed free
+// slot, but never a slot promised to a different owner.
+func (r *RemoteService) donorLiveLocked(pd *remotePod) bool {
+	if pd.after == "" {
 		return false
 	}
 	q := r.pods[pd.after]
-	if q == nil || q.state == PodPaused || q.state == PodLost {
-		return true
-	}
-	if q.state == PodPausing {
-		return false
-	}
-	n := r.reservedLocked()
-	for _, o := range r.pods {
-		if o != pd && o.state != PodLost && o.state != PodPaused {
-			n++
-		}
-	}
-	return n < r.cfg.MaxPods
+	// Once the donor has paused, a later resume of its own needs
+	// a separate slot. Its new reservation cannot delay this one.
+	return r.deleting[pd.after] || q != nil && q.state == PodPausing
 }
 
 // MarkTask writes the task the sandbox runs into its metadata.
@@ -1341,7 +1409,29 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 	for id := range remote {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	// Choose one key per owner, independent of its comparison partner.
+	// Older records have only an approximate order (claim or pause).
+	priority := func(id string) time.Time {
+		h := want[PodID(id)]
+		state := remote[id].Status.State
+		if h.Paused || (state != remotePaused && state != remotePausing) {
+			return time.Time{}
+		}
+		if !h.ResumeAt.IsZero() {
+			return h.ResumeAt
+		}
+		if !h.ClaimedAt.IsZero() {
+			return h.ClaimedAt
+		}
+		return remote[id].Status.LastTransitionAt
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := priority(ids[i]), priority(ids[j])
+		if a.Equal(b) {
+			return ids[i] < ids[j]
+		}
+		return a.Before(b)
+	})
 	var drop []PodID
 	unlock := r.lock()
 	now := r.cfg.Now()
@@ -1388,6 +1478,32 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 		r.pods[PodID(id)] = pd
 		r.tickets[ticket] = PodID(id)
 	}
+	// The record persists the desired state, not the pairing with
+	// an in-flight pause. Rebuild those reservations before the first
+	// inventory, so an unsent resume does not appear to run alongside
+	// the pod it waits for. Admit earlier placements first as in tick.
+	over := r.reservedLocked() - r.cfg.MaxPods
+	for _, pd := range r.pods {
+		if pd.state != PodPaused && pd.state != PodLost {
+			over++
+		}
+	}
+	for i := len(ids) - 1; i >= 0 && over > 0; i-- {
+		pd := r.pods[PodID(ids[i])]
+		// A returning donor may still be pausing when leadership changes.
+		// Assign the pending release to the later unsent placement even
+		// then. Otherwise the first owner waits for the deletion while
+		// the donor can take the first confirmed slot.
+		if pd == nil || pd.state != PodResuming || !pd.askedAt.IsZero() {
+			continue
+		}
+		pd.after = r.pausingFreeLocked()
+		if pd.after == "" {
+			break
+		}
+		pd.stillPausing = remote[ids[i]].Status.State != remotePaused
+		over--
+	}
 	unlock()
 	for _, id := range drop {
 		r.deleteRemote(ctx, id)
@@ -1428,7 +1544,15 @@ func (r *RemoteService) Inventory() Inventory {
 		inv.FailureCounts[k] = n
 	}
 	for _, pd := range list {
-		inv.Pods = append(inv.Pods, pd.info())
+		sp := pd.info()
+		// A pausing donor is still live. Only a deletion with no live
+		// representation can leave both sides absent from the count.
+		if pd.state == PodResuming && !pd.stillPausing && pd.after != "" && r.deleting[pd.after] {
+			donor := r.pods[pd.after]
+			_, stale := r.retries["list"]
+			sp.ReservedDeletion = !stale && (donor == nil || donor.state == PodLost)
+		}
+		inv.Pods = append(inv.Pods, sp)
 	}
 	return inv
 }
@@ -1440,13 +1564,16 @@ func (pd *remotePod) info() PodInfo {
 	state := pd.state
 	if pd.state == PodResuming && pd.after != "" {
 		state = PodPaused
+		if pd.stillPausing {
+			state = PodPausing
+		}
 	}
 	registering := state == PodResuming && !pd.askedAt.IsZero()
 	generation := pd.gen
 	if registering {
 		generation = max(generation, pd.serveGen)
 	}
-	return PodInfo{Registering: registering, Generation: generation, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
+	return PodInfo{ResumeDeferred: pd.retryTopUp, Registering: registering, Generation: generation, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
 }
 
 // PutFiles is not supported.
@@ -1465,3 +1592,20 @@ func (r *RemoteService) Exec(context.Context, PodID, Command) (Result, error) {
 }
 
 var _ Service = (*RemoteService)(nil)
+
+// ExpectResume pairs with one queued Resume. Only new background creates
+// yield to it. An unresolved create may already exist and must still replay.
+func (r *RemoteService) ExpectResume(id PodID) {
+	defer r.lock()()
+	if pd := r.pods[id]; pd != nil {
+		pd.expectedResumes++
+	}
+}
+
+// CancelResumeRetry releases only the refill guard left by a stale list.
+func (r *RemoteService) CancelResumeRetry(id PodID) {
+	defer r.lock()()
+	if pd := r.pods[id]; pd != nil {
+		pd.retryTopUp = false
+	}
+}

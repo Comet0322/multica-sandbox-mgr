@@ -62,6 +62,17 @@ func TestNothingIsClaimedWithoutAPod(t *testing.T) {
 	}
 }
 
+// Fail after the pod acquisition was recorded, with the claim in flight.
+type failStoreOnClaim struct {
+	*fakeSource
+	store *fakeStore
+}
+
+func (s failStoreOnClaim) Claim(ctx context.Context, tenant string, kind policy.Kind, pod string) (*core.Task, error) {
+	s.store.failWith(errors.New("connection refused"))
+	return s.fakeSource.Claim(ctx, tenant, kind, pod)
+}
+
 // A claimed task reaches its pod only once the dispatch record holds it.
 // While the record cannot be written, the pod gets nothing and nothing more
 // is claimed, even onto a pod the core already holds.
@@ -69,9 +80,10 @@ func TestNothingIsHandedOrClaimedWhileTheRecordCannotBeWritten(t *testing.T) {
 	r := newRig(t, core.Config{}, tenant("A", policy.TenantSettings{}))
 	r.pool.add("p1", "A")
 	r.pool.add("p2", "A")
-	r.store.failWith(errors.New("connection refused"))
+	r.core.Connect(failStoreOnClaim{r.source, r.store}, r.pool)
 	r.source.add("A", "t1", "alice", 0)
 	r.dispatch()
+	r.core.Connect(r.source, r.pool)
 	if got := r.next("p1"); got != "" {
 		t.Fatalf("p1 was handed %q, which the record does not hold", got)
 	}

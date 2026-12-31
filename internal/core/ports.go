@@ -167,8 +167,14 @@ func (s PodState) Holds() bool {
 
 // PodInfo is one pod as its Pool reports it.
 type PodInfo struct {
-	Runtime string
-	ID      string
+	// ResumeDeferred marks a queued resume refused for lack of a fresh
+	// listing. Even if polling recovered since then, it did not prove full.
+	ResumeDeferred bool `json:"-"`
+	// ReservedDeletion marks a paused owner waiting for an accepted
+	// restore on a retiring slot omitted from the live pod count.
+	ReservedDeletion bool `json:"-"`
+	Runtime          string
+	ID               string
 	// Name is the pod's name, shown only.
 	Name      string
 	State     PodState
@@ -257,8 +263,12 @@ type Pool interface {
 // HeldPod is a pod a previous run held, as the core asks the Pool to adopt
 // it.
 type HeldPod struct {
-	Runtime string
-	ID      string
+	// ResumeAt orders pending resumes. ClaimedAt is the earliest
+	// outstanding claim, a fallback for records without placement order.
+	ResumeAt  time.Time
+	ClaimedAt time.Time
+	Runtime   string
+	ID        string
 	// Tenant is the tenant the pod serves, empty while it is warm.
 	Tenant string
 	// Paused says the pod is held for a key, so paused.

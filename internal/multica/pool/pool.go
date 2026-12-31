@@ -166,6 +166,12 @@ func (p *Pool) Pause(ctx context.Context, pod string) error {
 	return err
 }
 
+// TryResumeAfterPause only reserves local capacity. Resume still follows.
+func (p *Pool) TryResumeAfterPause(id string) bool {
+	svc, ok := p.svc.(interface{ TryResumeAfterPause(sandbox.PodID) bool })
+	return ok && svc.TryResumeAfterPause(sandbox.PodID(id))
+}
+
 // Resume has the sandbox service resume a pod.
 func (p *Pool) Resume(ctx context.Context, pod string) error {
 	err := p.svc.Resume(ctx, sandbox.PodID(pod))
@@ -176,7 +182,7 @@ func (p *Pool) Resume(ctx context.Context, pod string) error {
 }
 
 func podInfo(sp sandbox.PodInfo) core.PodInfo {
-	return core.PodInfo{Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
+	return core.PodInfo{ResumeDeferred: sp.ResumeDeferred, ReservedDeletion: sp.ReservedDeletion, Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
 }
 
 // Pod reports one pod.
@@ -248,7 +254,8 @@ func (p *Pool) Tenants(pod string) []string {
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	ids := make([]sandbox.Held, 0, len(pods))
 	for _, pd := range pods {
-		ids = append(ids, sandbox.Held{Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
+		ids = append(ids, sandbox.Held{ResumeAt: pd.ResumeAt, ClaimedAt: pd.ClaimedAt,
+			Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
 	}
 	return p.svc.Adopt(ctx, ids)
 }
@@ -524,4 +531,17 @@ func (b backend) TaskRoute(podID, taskID, action string) (*multica.Route, bool) 
 		b.p.core.TaskEnded(podID, taskID, reason)
 	}}
 	return route, true
+}
+
+// ExpectResume only affects background replenishment. Resume still checks room.
+func (p *Pool) ExpectResume(id string) {
+	if svc, ok := p.svc.(interface{ ExpectResume(sandbox.PodID) }); ok {
+		svc.ExpectResume(sandbox.PodID(id))
+	}
+}
+
+func (p *Pool) CancelResumeRetry(id string) {
+	if svc, ok := p.svc.(interface{ CancelResumeRetry(sandbox.PodID) }); ok {
+		svc.CancelResumeRetry(sandbox.PodID(id))
+	}
 }

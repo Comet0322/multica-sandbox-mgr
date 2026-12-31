@@ -89,11 +89,13 @@ func (p *Policy) guarantees() map[string]int {
 	return out
 }
 
-// wants reports whether a tenant wants pods, or may: it has a queued task
-// that no claim in flight accounts for, a task waiting for a pod, or a
-// pending list not read (none yet, or the last read failed). Unknown counts
-// as wanting, so a policy lends nothing until it has read the lists.
-func (p *Policy) wants(tenant string) bool {
+// HasDemand reports known work that could benefit from a registration.
+// Unknown lists protect a guarantee but do not warrant an extra probe.
+func (p *Policy) HasDemand(tenant string) bool {
+	return p.demand(tenant, false)
+}
+
+func (p *Policy) demand(tenant string, includeUnknown bool) bool {
 	for _, ts := range p.waiting {
 		if ts.Tenant == tenant {
 			return true
@@ -109,6 +111,9 @@ func (p *Policy) wants(tenant string) bool {
 			return true
 		}
 	}
+	if !includeUnknown {
+		return false
+	}
 	for tg := range p.unread {
 		if tg.Tenant == tenant {
 			return true
@@ -116,6 +121,9 @@ func (p *Policy) wants(tenant string) bool {
 	}
 	return !read
 }
+
+// wants also covers tenants whose pending lists have not been read.
+func (p *Policy) wants(tenant string) bool { return p.demand(tenant, true) }
 
 // keeps is the room kept for each tenant: its guarantee in effect while it
 // wants pods, else its reserved part, min(Guarantee - LendingLimit, g).
@@ -136,6 +144,7 @@ func (p *Policy) keeps(g map[string]int) map[string]int {
 // weight.
 type share struct {
 	excess, weight int
+	belowGuarantee bool
 }
 
 func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
@@ -145,13 +154,23 @@ func (p *Policy) shareOf(tenant string, guarantees map[string]int) share {
 			starting++
 		}
 	}
-	return share{excess: p.occupiedPods(tenant) + starting - guarantees[tenant], weight: weightOf(p.tenants[tenant])}
+	occupied := p.occupiedPods(tenant)
+	return share{excess: occupied + starting - guarantees[tenant], weight: weightOf(p.tenants[tenant]), belowGuarantee: occupied < guarantees[tenant]}
 }
 
 // compareShares orders a before b when a would have less excess per unit of
 // weight than b after one more pod. Compared before the pod, a tenant of
 // weight 2 ties with one of weight 1 at half its excess.
 func compareShares(a, b share) int {
+	// A start limits further reclamation but cannot serve a task yet.
+	// In particular a start on another backing must not turn a returning
+	// lender into a borrower when compatible capacity becomes available.
+	if a.belowGuarantee != b.belowGuarantee {
+		if a.belowGuarantee {
+			return -1
+		}
+		return 1
+	}
 	return cmp.Compare((a.excess+1)*b.weight, (b.excess+1)*a.weight)
 }
 
@@ -225,8 +244,15 @@ type ShareInfo struct {
 // (its guarantee in effect, or its reserved part while it wants no pod), and
 // the rest goes by weight, one pod at a time, to the tenants that have work
 // (a task queued or a pod occupied), never past what that work can use: its
-// occupied pods plus its queued tasks.
+// occupied pods plus its queued tasks, capped by its quota.
 func (p *Policy) Shares() []ShareInfo {
+	return p.shares(false)
+}
+
+// Reclamation can distribute only the slots that remain after running
+// work and claims in flight. Inventory still reports the fair target
+// without treating a borrower's current excess as an entitlement.
+func (p *Policy) shares(reclaim bool) []ShareInfo {
 	g := p.guarantees()
 	keep := p.keeps(g)
 	out := make([]ShareInfo, 0, len(p.tenants))
@@ -245,8 +271,14 @@ func (p *Policy) Shares() []ShareInfo {
 		}
 		info.Queued = len(p.Queued(id))
 		demand[id] = info.Occupied + info.Queued
+		if s.Quota > 0 {
+			demand[id] = min(demand[id], s.Quota)
+		}
 		target[id] = keep[id]
-		left -= keep[id]
+		if reclaim {
+			target[id] = max(target[id], info.Occupied)
+		}
+		left -= target[id]
 		out = append(out, info)
 	}
 	for left > 0 {
@@ -281,3 +313,35 @@ func (p *Policy) Shares() []ShareInfo {
 // LivePods is the number of live pods the policy last heard of (see
 // ClaimRequest.LivePods).
 func (p *Policy) LivePods() int { return p.livePods }
+
+// PartialRegistration reports whether a newly acquired warm pod would
+// give an extra slot to a tenant already at its target while another
+// claimant on this backing is missing a guarantee or at least two slots.
+// A claim is always ranked again after the registration window.
+func (p *Policy) PartialRegistration(id string, req ClaimRequest) bool {
+	pd := p.pods[id]
+	if pd == nil || pd.phase != PhaseWarm {
+		return false
+	}
+	var missing, extra bool
+	for _, s := range p.Shares() {
+		if s.Queued == 0 || !slices.Contains(req.Tenants, s.Tenant) {
+			continue
+		}
+		for _, k := range req.Kinds {
+			tg := Target{s.Tenant, k}
+			if !p.matches(id, k) || p.pending[tg] == nil || p.probing(tg) || !p.claimable(tg, req) {
+				continue
+			}
+			if pd.tenants[s.Tenant] && p.ready(pd, s.Tenant, k) {
+				if s.Occupied < s.Target {
+					return false
+				}
+				extra = true
+			} else if s.Occupied < s.GuaranteeInEffect || s.Target-s.Occupied >= 2 {
+				missing = true
+			}
+		}
+	}
+	return extra && missing
+}

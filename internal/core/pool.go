@@ -45,6 +45,11 @@ func (c *Core) TaskEnded(podID, taskID, reason string) {
 	c.mu.Unlock()
 	if owned {
 		c.settle(context.Background())
+		// Publish the count with its notification. An earlier wake must
+		// not consume this completion while its pause is still settling.
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		c.completions++
 		select {
 		case c.freed <- struct{}{}:
 		default: // a claim round is due already

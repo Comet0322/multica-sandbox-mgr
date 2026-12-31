@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"sandbox-manager/internal/policy"
 )
@@ -86,7 +87,18 @@ func (c *Core) Restore(ctx context.Context) error {
 			c.savePodLocked(p)
 			continue
 		}
-		adopt = append(adopt, HeldPod{Runtime: c.cfg.Routes[p.Kind].Runtime, ID: p.ID, Tenant: p.Tenant, Paused: p.Phase.Paused()})
+		var oldest time.Time
+		for _, task := range onPod[p.ID] {
+			if !task.ClaimedAt.IsZero() && (oldest.IsZero() || task.ClaimedAt.Before(oldest)) {
+				oldest = task.ClaimedAt
+			}
+		}
+		h := HeldPod{ClaimedAt: oldest, Runtime: c.cfg.Routes[p.Kind].Runtime,
+			ID: p.ID, Tenant: p.Tenant, Paused: p.Phase.Paused()}
+		if p.Phase == policy.PhaseRunning {
+			h.ResumeAt = p.Since
+		}
+		adopt = append(adopt, h)
 		kept = append(kept, p)
 	}
 	c.mu.Unlock()

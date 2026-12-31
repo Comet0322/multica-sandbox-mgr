@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -257,5 +258,113 @@ func TestALingeringPodLingersThroughARestart(t *testing.T) {
 	}
 	if calls := r.pool.pauseCalls(); len(calls) != 0 {
 		t.Fatalf("pool calls %v, want no resume", calls)
+	}
+}
+
+func TestRefusedAfterHandbackWaitsForFreshCapacity(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour, MaxPods: 2}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("x", "A")
+	r.runOn("x", "t1", "issue:1")
+	r.pool.add("i", "A")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 3
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	for n := 1; n <= 4; n++ {
+		if n == 2 {
+			r.pool.lose("i")
+		} // no new start has taken the vacated slot
+		r.dispatch()
+		r.core.Touch()
+		if _, backs := r.pool.snapshot(); len(backs) != 1 {
+			t.Fatalf("tick %d handbacks %v", n, backs)
+		}
+		if calls := r.pool.pauseCalls(); len(calls) != 1+n {
+			t.Fatalf("tick %d calls %v", n, calls)
+		}
+		if n < 4 && r.next("x") != "" {
+			t.Fatal("delivery before accepted resume")
+		}
+	}
+	r.pool.resumed("x")
+	if got := r.next("x"); got != "t2" {
+		t.Fatalf("delivery %s", got)
+	}
+}
+
+type replenishingPool struct {
+	*fakePool
+	order []string
+}
+
+func (p *replenishingPool) ExpectResume(id string) { p.order = append(p.order, "expect "+id) }
+func (p *replenishingPool) HandBack(ctx context.Context, id string, h core.HandBack) error {
+	p.order = append(p.order, "delete "+id)
+	return p.fakePool.HandBack(ctx, id, h)
+}
+func (p *replenishingPool) Resume(ctx context.Context, id string) error {
+	p.order = append(p.order, "resume "+id)
+	return p.fakePool.Resume(ctx, id)
+}
+func TestRestoreProtectsSlotBeforeHandBack(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 1, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	p := &replenishingPool{fakePool: r.pool}
+	r.core.Connect(r.source, p)
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.source.addTask("A", policy.KindPool, "second", "issue:x", "alice", 0)
+	r.dispatch()
+	if !slices.Equal(p.order, []string{"expect x", "delete w", "resume x"}) {
+		t.Fatal(p.order)
+	}
+}
+
+func (p *replenishingPool) CancelResumeRetry(id string) { p.order = append(p.order, "cancel "+id) }
+func TestCancelledRestoreReleasesRetry(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 1, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	p := &replenishingPool{fakePool: r.pool}
+	r.core.Connect(r.source, p)
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 1
+	r.source.addTask("A", policy.KindPool, "second", "issue:x", "alice", 0)
+	r.dispatch()
+	r.source.end("second", "cancelled")
+	r.core.ReconcileOnce(t.Context())
+	if !slices.Equal(p.order, []string{"expect x", "delete w", "resume x", "cancel x"}) {
+		t.Fatal(p.order)
+	}
+}
+
+type staleResumePool struct{ *fakePool }
+
+func (p staleResumePool) Pod(id string) (core.PodInfo, bool) {
+	info, ok := p.fakePool.Pod(id)
+	info.ResumeDeferred = true
+	return info, ok
+}
+
+func TestStaleResumeDoesNotForceFullBudget(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 20, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	r.core.Connect(r.source, staleResumePool{r.pool})
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 2
+	r.source.addTask("A", policy.KindPool, "again", "issue:x", "alice", 0)
+	for i := 1; i <= 3; i++ {
+		r.dispatch()
+		r.core.Touch()
+		if _, backs := r.pool.snapshot(); len(backs) != 0 {
+			t.Fatal(backs)
+		}
+		if calls := r.pool.pauseCalls(); len(calls) != i+1 {
+			t.Fatal(calls)
+		}
+	}
+	r.pool.resumed("x")
+	if got := r.next("x"); got != "again" {
+		t.Fatal(got)
 	}
 }

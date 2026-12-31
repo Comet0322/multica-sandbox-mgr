@@ -68,12 +68,14 @@ type Config struct {
 // and calls the TaskSource and the Pool only without it, except for the
 // Pool's methods that answer from its own state.
 type Core struct {
-	cfg    Config
-	log    *slog.Logger
-	clock  *Clock
-	source TaskSource
-	pool   Pool
-	store  Store
+	queueReads  map[policy.Target]queueRead
+	queueCursor int
+	cfg         Config
+	log         *slog.Logger
+	clock       *Clock
+	source      TaskSource
+	pool        Pool
+	store       Store
 
 	// The costs of the dispatch tick and the calls it makes (Timings).
 	timeTick, timePending, timeClaim, timeWrite timer
@@ -126,7 +128,11 @@ type Core struct {
 	deposed chan struct{}
 	// freed wakes Run for a claim round when a task ended: its pod may take
 	// the next task now rather than at the next tick.
-	freed chan struct{}
+	freed      chan struct{}
+	registered chan struct{}
+	// Notifications coalesce, but each distinct pod can supply a slot.
+	registrations map[string]bool
+	completions   int
 }
 
 // New builds the core. Connect gives it its sides before it serves anything.
@@ -160,7 +166,8 @@ func New(cfg Config) (*Core, error) {
 	c := &Core{cfg: cfg, log: cfg.Log, clock: cfg.Clock, store: cfg.Store, held: map[string]*pod{},
 		leases: map[string]*lease{}, claimed: map[string]*TaskRow{}, tenants: map[string]*tenant{},
 		failing: map[string]*report{}, recorded: map[string]PodRow{},
-		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1)}
+		dirtyPods: map[string]unwritten[PodRow]{}, dirtyTasks: map[string]unwritten[TaskRow]{}, wrote: make(chan struct{}), deposed: make(chan struct{}), freed: make(chan struct{}, 1),
+		registered: make(chan struct{}, 1), registrations: make(map[string]bool)}
 	pol, err := policy.New(policy.Config{
 		Runtime: func(id string) string { pd, _ := c.pool.Pod(id); return pd.Runtime },
 		Ready: func(id, tenant string, k policy.Kind) bool {
@@ -217,14 +224,33 @@ func (c *Core) Run(ctx context.Context) {
 	}
 	t := time.NewTicker(c.cfg.DispatchInterval)
 	defer t.Stop()
+	// One pod may register for several tenants in quick succession. Give
+	// their registrations a single short window before ranking the known
+	// backlog. Later notifications never extend the deadline or stop ticks.
+	var ready <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 			c.DispatchOnce(ctx)
+		case <-c.registered:
+			if ready == nil {
+				ready = time.After(5 * time.Millisecond)
+			}
+		case <-ready:
+			ready = nil
+			c.mu.Lock()
+			n := len(c.registrations)
+			clear(c.registrations)
+			c.mu.Unlock()
+			c.claimBatch(ctx, n)
 		case <-c.freed:
-			c.claimRound(ctx)
+			c.mu.Lock()
+			n := c.completions
+			c.completions = 0
+			c.mu.Unlock()
+			c.claimBatch(ctx, n)
 		}
 	}
 }

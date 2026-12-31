@@ -199,8 +199,7 @@ type podState struct {
 	key    string
 	tasks  []*taskState
 	claim  *claimInFlight
-	// since is when the pod was held, lingering or idle; until is when its
-	// hold or linger ends.
+	// since and until have the phase-specific meanings in PodInfo.
 	since, until time.Time
 }
 
@@ -210,12 +209,19 @@ type taskState struct {
 	pod     *podState
 	// waitingSince is set while the task waits for a pod.
 	waitingSince time.Time
+	// A handback already paid for this placement. After a refusal
+	// reconsider it only with a new dispatch tick's capacity snapshot.
+	reclaimed, awaitCapacity bool
 }
 
 type claimInFlight struct {
-	id     ClaimID
-	pod    *podState
-	target Target
+	probed      *pendingList
+	previous    Target
+	matchedWarm bool
+	hint        *Pending // expected queue head, never authoritative for placement
+	id          ClaimID
+	pod         *podState
+	target      Target
 }
 
 // Policy is the policy's state. See the package comment.
@@ -234,6 +240,8 @@ type Policy struct {
 	// lastTarget is the target claimed for last; targets claimed for
 	// without a queued task take turns after it.
 	lastTarget Target
+	// lastResume orders held-to-running placements at Postgres precision.
+	lastResume time.Time
 	// livePods is the number of pods that run, as the latest claim request
 	// said, kept up to date with the pauses, resumes and deletions decided
 	// since.
@@ -350,6 +358,9 @@ func (p *Policy) PodRestored(pod string, info PodInfo) []Decision {
 		tenant: info.Tenant, kind: info.Kind, key: info.Key, since: info.Since, until: info.Until}
 	p.pods[pod] = pd
 	if info.Phase == PhaseRunning {
+		if info.Since.After(p.lastResume) {
+			p.lastResume = info.Since
+		}
 		ts := &taskState{Task: Task{ID: info.Task, Tenant: info.Tenant, Kind: info.Kind, Key: info.Key}, started: info.Started, pod: pd}
 		pd.tasks = append(pd.tasks, ts)
 		p.tasks[ts.ID] = ts
@@ -406,18 +417,22 @@ func (p *Policy) PodLost(pod, failReason, endReason string) []Decision {
 // the policy last heard (a create in flight). The pod is held again for its
 // key, paused, and its task is placed again with the budget taken as full:
 // a warm or idle pod gives way, or the task waits for a pod.
-func (p *Policy) ResumeRefused(pod string) []Decision {
+// An unavailable listing says nothing about fullness. Wait for the next
+// dispatch snapshot before considering any handback in that case.
+func (p *Policy) ResumeRefused(pod string, unknown bool) []Decision {
 	pd := p.pods[pod]
 	if pd == nil || len(pd.tasks) == 0 || slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.started }) {
 		return nil
 	}
+	paid := slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.reclaimed })
 	for _, ts := range pd.tasks {
+		ts.reclaimed, ts.awaitCapacity = paid, paid || unknown
 		p.wait(ts)
 	}
 	pd.tasks = nil
 	now := p.cfg.Now()
 	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
-	if p.cfg.MaxPods == 0 {
+	if paid || unknown || p.cfg.MaxPods == 0 {
 		return nil // the pool keeps the budget: the next event places it
 	}
 	if len(p.cfg.Routes) > 0 {
@@ -529,8 +544,9 @@ type PodInfo struct {
 	Started bool
 	// Claimed is set while a claim in flight was made against the pod.
 	Claimed bool
-	// Since is when a held or lingering pod was so or an idle pod became
-	// idle; Until is when a hold or linger ends.
+	// Since dates entry into held, lingering or idle. For a running pod
+	// resumed from held it orders resume placements only. Until is when
+	// a hold or linger ends.
 	Since, Until time.Time
 }
 
@@ -610,7 +626,11 @@ func (p *Policy) sortedPods() []*podState {
 // for its pod, or when a running pod with no task gives way: giveWay,
 // claimedOn (warm or idle) or else a warm or idle pod of the tenant, is then
 // to be deleted.
-func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podState) {
+func (p *Policy) placeFor(ts *taskState, claim *claimInFlight) (pd, giveWay *podState) {
+	var claimedOn *podState
+	if claim != nil {
+		claimedOn = claim.pod
+	}
 	// A replacement or a claim whose actual key differs from the hint
 	// may consume an additional pod. Recheck the reservation at placement.
 	owner := p.sharedPod(ts.Tenant, ts.Kind, ts.Key)
@@ -665,11 +685,16 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 			}
 		}
 	}
+	// A warm match can leave the only compatible idle pod for another
+	// issue. Preserve it only if the expected task really arrived.
+	if claim != nil && claim.matchedWarm && claim.hint != nil && claim.hint.ID == ts.ID && claim.hint.Key == ts.Key && claimedOn.phase == PhaseWarm && free(claimedOn) && p.ready(claimedOn, ts.Tenant, ts.Kind) {
+		return claimedOn, nil
+	}
 	// An idle pod keeps the tenant's files and leaves the warm pods to
 	// others.
 	// When clean runtimes are enabled, a later clean task of the issue
 	// must never inherit an unrelated key's files.
-	if !p.clean(ts.Kind) && !(p.cleanEnabled(ts.Kind) && p.shared(ts.Key)) {
+	if p.canReuseIdle(ts.Kind, p.shared(ts.Key)) {
 		if pd := p.idlePod(ts.Tenant, ts.Kind, claimedOn); pd != nil {
 			return pd, nil
 		}
@@ -678,6 +703,10 @@ func (p *Policy) placeFor(ts *taskState, claimedOn *podState) (pd, giveWay *podS
 		return w, nil
 	}
 	return nil, nil
+}
+
+func (p *Policy) canReuseIdle(kind Kind, shared bool) bool {
+	return !p.clean(kind) && !(shared && p.cleanEnabled(kind))
 }
 
 func (p *Policy) ready(pd *podState, tenant string, kind Kind) bool {
@@ -726,11 +755,23 @@ func (p *Policy) warmPod(tenant string, kind Kind, claimedOn *podState) *podStat
 func (p *Policy) put(pd, giveWay *podState, ts *taskState) []Decision {
 	var ds []Decision
 	if giveWay != nil {
+		ts.reclaimed = true
 		ds = append(ds, p.delete(giveWay, Delete{Pod: giveWay.id, Reason: reasonGiveWay}))
 	}
 	paused := pd.phase.Paused()
 	pd.tasks = append(pd.tasks, ts)
-	pd.phase, pd.since, pd.until = PhaseRunning, time.Time{}, time.Time{}
+	// A claim may wait for a pod. Record placement order here and keep
+	// it across siblings. Never use this logical time for a timeout.
+	if paused {
+		now := p.cfg.Now().UTC().Truncate(time.Microsecond)
+		if !now.After(p.lastResume) {
+			now = p.lastResume.Add(time.Microsecond)
+		}
+		p.lastResume, pd.since = now, now
+	} else if pd.phase != PhaseRunning {
+		pd.since = time.Time{}
+	}
+	pd.phase, pd.until = PhaseRunning, time.Time{}
 	pd.tenant, pd.key = ts.Tenant, ts.Key
 	if !p.clean(pd.kind) {
 		pd.kind = ts.Kind
@@ -763,6 +804,10 @@ func (p *Policy) placeWaiting() []Decision {
 	var ds []Decision
 	still := p.waiting[:0]
 	for _, ts := range p.waiting {
+		if ts.awaitCapacity {
+			still = append(still, ts)
+			continue
+		}
 		if pd, giveWay := p.placeFor(ts, nil); pd != nil {
 			ds = append(ds, p.put(pd, giveWay, ts)...)
 			continue

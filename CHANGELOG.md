@@ -25,16 +25,58 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
-## [v0.6.0] - 2026-12-29
+## [v0.6.0] - 2027-01-01
 
 ### Added
 
-- One manager can register multiple daemon identities on separate
-  sandbox-service runtimes. Each runtime has its own warm target, live
-  budget, registration source, model cache and issue ownership. Workspace
-  quotas and fair sharing still span the manager.
+- One deployment can register several Multica daemons through
+  `SANDBOX_POOLS`. Each sandbox-service runtime has its own warm target,
+  live budget, model cache and issue ownership. Workspace quotas span the
+  deployment. Existing single-runtime settings remain supported.
+- Operators can route each runtime to selected namespaces or let one
+  runtime use several. The [deployment guide (繁體中文)](docs/MIGRATION-v0.6.0.md)
+  covers the Multica picker and separate namespace limits of 15 and 5 Pods.
 - The inventory adds per-runtime counts in `pools` and identifies each
   pod's runtime. The dispatch grid continues to use physical Pod UIDs.
+
+### Fixed
+
+- Read workspace demand before pod registration when an authorized
+  runtime mapping exists. Expire observations within one second and
+  recheck queued demand before reclaiming a pod. Task claims still
+  require a registered, compatible pod. See [queue observation](docs/queue-observation.md).
+
+- A failed sandbox listing no longer forces a full-pool handback when
+  an owner first resumes with spare capacity.
+- Background warm replenishment leaves room for a queued resume between
+  the donor handback and the capacity check. No configuration or schema change.
+- Keep an earlier restore first when its pausing donor also receives
+  work. Reuse one confirmed or pending handback and bound replanning
+  after a capacity refusal. No configuration or schema changes.
+
+- Keep a shared warm pod available to another eligible workspace when
+  the first workspace has a ready alternative in a two-pod pool of
+  warm candidates. Preserve fair order.
+- Check confirmed resumes awaiting deletion on the same backing before
+  renewing a surplus idle pod. Live inventory counts stay unchanged.
+
+- After an idle placement on a periodic tick, check fair order once
+  more for a queued task with a ready idle pod. A changed task still
+  follows its actual owner. No new configuration or migration is needed.
+
+- Recheck fair order for each pod in a registration batch and each owned
+  task completion. Give missing registrations a shared 15 ms deadline
+  before assigning a surplus warm slot, and stop new claims on a known
+  leadership loss or dispatch record write failure.
+- Return surplus idle capacity when anonymous starts still leave weighted
+  demand uncovered. Keep running tasks and reservations intact. See
+  [ADR 0014](docs/adr/0014-dispatch-after-a-batch-of-pod-events.md).
+  No additional manager migration or deployment change is required.
+- In fenced pools, keep a warm pod available when a held issue owner can
+  reserve a pending pause on the same backing. Reconcile pending resumes
+  in placement order before reporting capacity after takeover.
+- Account for replacements between retirement and creation. Preserve
+  compatible idle capacity for queued work below its share.
 
 ### Pins, Migration, Compatibility
 
@@ -48,7 +90,12 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Migration 00005 records the sandbox generation at task handoff. A
   replacement leader can resolve skills for that exact handed task while
   the daemon registers again. Earlier rows still require registration.
-- Manager source `26d5466679d7d8510bad4e8743a086087a8f91c4` passed both
+- The release pair uses sandbox-service v0.9.0 at
+  `05deecdf19b5f4d9eb9dcefb3b41f968c47ee826`. The release archive
+  stores the direct and service scenarios under `v0.6.0/template/` and
+  `v0.6.0/remote/`. The `head` file identifies the tested revision.
+  The annotated tag records the final checks and their scope.
+- Earlier manager source `26d5466679d7d8510bad4e8743a086087a8f91c4` passed both
   release suites on Multica v0.11.0. The direct Kubernetes run is in
   `/tmp/pr9rel.5aCeQKkl/template/20261229T052232Z-scenarios/`.
   The fenced single-runtime run used published sandbox-service v0.8.0
@@ -63,14 +110,17 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   service candidate `480ff10` (`/tmp/pair59d1/evidence/b76bb82/`).
   See `/tmp/pair59d1/update.md` for those runs and the legacy client
   checks with sandbox-service v0.6.0 (`05fef15`). Explicit pools require
-  v0.8.0 with lifecycle fencing.
+  v0.8.0 or later with lifecycle fencing.
 
 ### Deploying
 
-- Stop older replicas and settle outstanding service requests before
+- Upgrade the service first. Keep namespace ResourceQuotas in place,
+  drain pending creates and replace the old control replicas without
+  overlap (`Recreate`). Retain service migrations 0008 and 0009 on rollback.
+- Stop older manager replicas and settle outstanding service requests before
   starting v0.6.0 with legacy settings. Existing configurations and
   daemon identities still work. To enable `SANDBOX_POOLS`, configure the
-  service v0.8.0 templates, allowlist and lifecycle scope key first.
+  service templates, allowlist and lifecycle scope key first.
   Wait for all service and gateway replicas, then switch all managers together.
   Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).
 

@@ -31,6 +31,8 @@ type pod struct {
 	// claimed tasks the policy placed on it that it has not been handed yet.
 	leases map[string]*lease
 	queue  []*TaskRow
+	// Tasks returned to waiting after the pool refused a resume.
+	refused []string
 }
 
 // handBack is a pod the policy handed back, with the cause for the audit
@@ -96,8 +98,19 @@ func (c *Core) podGoneLocked(id, why string, tell func(*policy.Policy) []policy.
 func (c *Core) PodServes(pod, tenant string) {
 	c.mu.Lock()
 	c.applyLocked(c.policy.PodRegistered(pod, tenant))
+	if c.policy.HasDemand(tenant) {
+		c.readyLocked(pod)
+	}
 	c.mu.Unlock()
 	c.settle(context.Background())
+}
+
+func (c *Core) readyLocked(pod string) {
+	c.registrations[pod] = true
+	select {
+	case c.registered <- struct{}{}:
+	default:
+	}
 }
 
 // acquire takes a free pod from the pool and records it with the policy, with
@@ -105,7 +118,7 @@ func (c *Core) PodServes(pod, tenant string) {
 // A pod the pool no longer lends by the time it is recorded (a notification
 // for it arrived before the core knew it) is not recorded; that counts as an
 // acquisition, so the caller tries again.
-func (c *Core) acquire(ctx context.Context, runtime string) bool {
+func (c *Core) acquire(ctx context.Context, runtime string, req policy.ClaimRequest, deadline time.Time) bool {
 	id, err := c.pool.Acquire(ctx, runtime)
 	if err != nil {
 		if !errors.Is(err, ErrNoCapacity) {
@@ -126,9 +139,23 @@ func (c *Core) acquire(ctx context.Context, runtime string) bool {
 	c.held[id] = &pod{ID: id, Name: info.Name, seq: c.heldSeq, createdAt: info.CreatedAt, readyAt: c.now()}
 	tenants := c.pool.Tenants(id)
 	c.applyLocked(c.policy.PodAcquired(id, tenants...))
+	// A tick or completion can acquire a pod before the registration
+	// batch closes. Allow one short window for the missing tenant. Never
+	// hold the core lock while waiting for the registration callback.
+	var wait <-chan time.Time
+	if time.Now().Before(deadline) && c.policy.PartialRegistration(id, req) {
+		wait = time.After(time.Until(deadline))
+	}
 	c.mu.Unlock()
 	c.log.Info("pod acquired", "pod_id", id, "name", info.Name, "workspaces", tenants)
 	c.settle(ctx)
+	if wait != nil {
+		select {
+		case <-wait:
+		case <-c.deposed:
+		case <-ctx.Done():
+		}
+	}
 	return true
 }
 
@@ -197,16 +224,21 @@ func (c *Core) callPool(ctx context.Context, call poolCall) {
 		err := c.pool.Resume(ctx, call.pod)
 		switch {
 		case errors.Is(err, ErrNoRoom):
-			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod)
+			info, ok := c.pool.Pod(call.pod)
+			unknown := !ok || info.ResumeDeferred
+			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod, "capacity_unknown", unknown)
 			c.mu.Lock()
 			if pd := c.held[call.pod]; pd != nil {
+				pd.refused = nil
 				for _, t := range pd.queue {
+					pd.refused = append(pd.refused, t.ID)
 					placeOn(t, "")
 					c.saveTaskLocked(t)
 				}
 				pd.queue = nil
+				c.releaseRetryLocked(pd, "")
 			}
-			c.applyLocked(c.policy.ResumeRefused(call.pod))
+			c.applyLocked(c.policy.ResumeRefused(call.pod, unknown))
 			c.mu.Unlock()
 		case err != nil:
 			c.log.Warn("resume a paused pod; it is found lost", "pod_id", call.pod, "error", err)
@@ -287,11 +319,16 @@ func (c *Core) heldOrderLocked() []string {
 // livePods counts the pods that run: every pod the pool knows but the lost
 // and the paused ones (a paused pod runs no pod), and those of them still
 // starting. The policy weighs the budget with them.
-func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capacity) {
+func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capacity, reserved []string) {
 	byRuntime = map[string]policy.Capacity{}
 	for _, p := range c.pool.Pods() {
 		switch p.State {
-		case PodLost, PodPaused:
+		case PodPaused:
+			if p.ReservedDeletion {
+				reserved = append(reserved, p.ID)
+			}
+			continue
+		case PodLost:
 			continue
 		case PodStarting:
 			starting++
@@ -304,7 +341,7 @@ func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capac
 		}
 		byRuntime[p.Runtime] = v
 	}
-	return live, starting, byRuntime
+	return live, starting, byRuntime, reserved
 }
 
 // initiatorsOf lists the distinct initiators of the tasks the pod holds, sorted.
@@ -328,4 +365,20 @@ func firstLease(pd *pod) *lease {
 		}
 	}
 	return first
+}
+
+// A refused owner can have several siblings. Only the last cancellation
+// releases its retry guard. The remote also bounds it if dispatch stops.
+func (c *Core) releaseRetryLocked(pd *pod, task string) {
+	if task != "" {
+		if !slices.Contains(pd.refused, task) {
+			return
+		}
+		pd.refused = slices.DeleteFunc(pd.refused, func(id string) bool { return id == task })
+	}
+	if len(pd.refused) == 0 {
+		if p, ok := c.pool.(interface{ CancelResumeRetry(string) }); ok {
+			p.CancelResumeRetry(pd.ID)
+		}
+	}
 }
