@@ -605,6 +605,16 @@ func (p *Policy) probing(tg Target) bool {
 // goes where placeFor says; the pod the claim was made against is free again and keeps
 // its phase when the task goes elsewhere.
 func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
+	return p.finishClaim(id, t, failed, nil)
+}
+
+// PlaceClaim checks the real task's owner before letting it reserve one
+// pending pause. reserve must be atomic, local and never start a pod.
+func (p *Policy) PlaceClaim(id ClaimID, t Task, reserve func(owner string) bool) []Decision {
+	return p.finishClaim(id, &t, false, reserve)
+}
+
+func (p *Policy) finishClaim(id ClaimID, t *Task, failed bool, reserve func(string) bool) []Decision {
 	r := p.inFlight[id]
 	if r == nil {
 		// The pod the claim was made against went away while it was in flight.
@@ -635,6 +645,12 @@ func (p *Policy) ClaimReturned(id ClaimID, t *Task, failed bool) []Decision {
 	if pd == nil {
 		p.wait(ts)
 		return []Decision{closed}
+	}
+	if reserve != nil && giveWay == r.pod && giveWay.phase == PhaseWarm && pd.phase == PhaseHeld && reserve(pd.id) {
+		// The reservation transfers a slot already counted by the pool.
+		// The held owner still consumes quota and the warm pod stays free.
+		p.livePods--
+		giveWay = nil
 	}
 	ds := p.put(pd, giveWay, ts)
 	if pd == r.pod || giveWay == r.pod {

@@ -166,6 +166,12 @@ func (p *Pool) Pause(ctx context.Context, pod string) error {
 	return err
 }
 
+// TryResumeAfterPause only reserves local capacity. Resume still follows.
+func (p *Pool) TryResumeAfterPause(id string) bool {
+	svc, ok := p.svc.(interface{ TryResumeAfterPause(sandbox.PodID) bool })
+	return ok && svc.TryResumeAfterPause(sandbox.PodID(id))
+}
+
 // Resume has the sandbox service resume a pod.
 func (p *Pool) Resume(ctx context.Context, pod string) error {
 	err := p.svc.Resume(ctx, sandbox.PodID(pod))

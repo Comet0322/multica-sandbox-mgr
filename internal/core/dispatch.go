@@ -389,7 +389,14 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 	t := &TaskRow{Task: *task, State: TaskPlaced, ClaimedAt: now}
 	c.claimed[task.ID] = t
 	c.saveTaskLocked(t)
-	c.applyLocked(c.policy.ClaimReturned(claim.ID, &t.Task.Task, false))
+	c.applyLocked(c.policy.PlaceClaim(claim.ID, t.Task.Task, func(owner string) bool {
+		pool, ok := c.pool.(interface{ TryResumeAfterPause(string) bool })
+		if !ok || ctx.Err() != nil || c.isDeposedLocked() || c.storeProblem != "" || !pool.TryResumeAfterPause(owner) {
+			return false
+		}
+		c.readyLocked(claim.Pod)
+		return true
+	}))
 	c.mu.Unlock()
 	c.settle(ctx)
 }

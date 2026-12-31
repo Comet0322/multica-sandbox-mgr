@@ -97,14 +97,18 @@ func (c *Core) PodServes(pod, tenant string) {
 	c.mu.Lock()
 	c.applyLocked(c.policy.PodRegistered(pod, tenant))
 	if c.policy.HasDemand(tenant) {
-		c.registrations[pod] = true
-		select {
-		case c.registered <- struct{}{}:
-		default:
-		}
+		c.readyLocked(pod)
 	}
 	c.mu.Unlock()
 	c.settle(context.Background())
+}
+
+func (c *Core) readyLocked(pod string) {
+	c.registrations[pod] = true
+	select {
+	case c.registered <- struct{}{}:
+	default:
+	}
 }
 
 // acquire takes a free pod from the pool and records it with the policy, with

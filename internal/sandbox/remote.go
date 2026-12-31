@@ -1159,6 +1159,25 @@ func (r *RemoteService) Pause(ctx context.Context, id PodID) error {
 	return nil
 }
 
+// TryResumeAfterPause reserves a real pause before a warm pod gives way.
+// This performs no I/O. As in Resume, the listing must confirm the pause
+// and check capacity and revision before any resume request can be sent.
+func (r *RemoteService) TryResumeAfterPause(id PodID) bool {
+	defer r.lock()()
+	pd := r.pods[id]
+	if _, stale := r.retries["list"]; stale || !r.cfg.Fenced || r.term == "" || pd == nil || pd.state != PodPaused || r.roomLocked() {
+		return false
+	}
+	after := r.pausingFreeLocked()
+	if q := r.pods[after]; q == nil || q.state != PodPausing {
+		return false
+	}
+	pd.after = after
+	pd.transition = Retry{}
+	pd.state, pd.askedAt, pd.calledAt = PodResuming, time.Time{}, time.Time{}
+	return true
+}
+
 // Resume has a paused (or pausing) pod's sandbox resumed; the pod is held
 // and running again once the service lists the next incarnation running.
 // The service's answer comes through the listing, so Resume fails only for
@@ -1182,6 +1201,14 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	if _, stale := r.retries["list"]; stale {
 		unlock()
 		return ErrNoRoom
+	}
+	if pausing && !r.roomLocked() {
+		for _, other := range r.pods {
+			if other.after == id {
+				unlock()
+				return ErrNoRoom
+			}
+		}
 	}
 	if !pausing && !r.roomLocked() {
 		if after = r.pausingFreeLocked(); after == "" {
@@ -1387,6 +1414,27 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 		}
 		r.pods[PodID(id)] = pd
 		r.tickets[ticket] = PodID(id)
+	}
+	// The record persists the desired state, not the pairing with
+	// an in-flight pause. Rebuild those reservations before the first
+	// inventory, so an unsent resume does not appear to run alongside
+	// the pod it waits for. Admit earlier placements first as in tick.
+	over := r.reservedLocked() - r.cfg.MaxPods
+	for _, pd := range r.pods {
+		if pd.state != PodPaused && pd.state != PodLost {
+			over++
+		}
+	}
+	for i := len(ids) - 1; i >= 0 && over > 0; i-- {
+		pd := r.pods[PodID(ids[i])]
+		if pd == nil || pd.state != PodResuming || remote[ids[i]].Status.State != remotePaused {
+			continue
+		}
+		pd.after = r.pausingFreeLocked()
+		if pd.after == "" {
+			break
+		}
+		over--
 	}
 	unlock()
 	for _, id := range drop {

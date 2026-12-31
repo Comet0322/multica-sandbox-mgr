@@ -35,6 +35,9 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   demand uncovered. Keep running tasks and reservations intact. See
   [ADR 0014](docs/adr/0014-dispatch-after-a-batch-of-pod-events.md).
   No additional manager migration or deployment change is required.
+- In fenced pools, keep a warm pod available when a held issue owner can
+  reserve a pending pause on the same backing. Reconcile pending resumes
+  before reporting capacity after takeover.
 
 ## [v0.6.0] - 2026-12-29
 

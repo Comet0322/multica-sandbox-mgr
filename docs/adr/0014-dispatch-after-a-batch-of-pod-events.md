@@ -40,3 +40,23 @@ The rules do not guarantee an instantaneous weighted allocation under
 non-preemptible work, delayed supply or a leadership gap.
 
 No manager configuration, schema, wire protocol or migration changes.
+
+## Restore while another pod pauses
+
+In a full backing, a claim against a warm pod may return a task for a
+paused issue owner. Deleting that warm pod wastes a compatible dispatch
+opportunity if a different pause can already supply the owner's slot.
+
+For a fenced pool with a healthy listing, the policy checks the returned
+key and the core asks the pool to pair the paused owner with an unclaimed
+pause on the same backing. This reservation is local and atomic. A
+successful reservation queues the owner for resume, counts it against
+quota and returns the warm pod to fair order. It gives no permission to
+start the owner yet. A failed reservation leaves the existing give-way
+path intact. No placement crosses tenants or issue owners.
+
+The remote pool confirms the release and checks physical capacity before
+sending a fenced resume. A second owner cannot take the same slot. A new
+leader reconstructs outstanding reservations from the desired states and
+the service listing before reporting live capacity. If a pause fails,
+the retiring pod still counts until its deletion is confirmed.
