@@ -352,10 +352,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 				continue
 			}
 			req.Registered = func(tg policy.Target) bool {
-				read := c.queueReads[tg]
-				return c.queueFresh(read, decisionAt) &&
-					read.version == source.QueueVersion(tg.Tenant, tg.Kind) &&
-					source.RegisteredTarget(tg.Tenant, tg.Kind)
+				return source.RegisteredTarget(tg.Tenant, tg.Kind)
 			}
 			req.Confirmed = func(tg policy.Target) bool {
 				read := confirmed[tg]
