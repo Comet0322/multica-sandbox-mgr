@@ -171,3 +171,10 @@ consumes the guard even if another legitimate start took the vacancy.
 Cancellation of the last refused sibling releases it immediately.
 Neither the guard nor the notice changes the live count or carries over
 to a new leader.
+
+A refused resume caused by an unavailable listing carries that fact on the
+owner until another attempt or cancellation. A concurrent successful poll
+does not turn the refusal into evidence of a full pool. The task waits for
+a dispatch capacity snapshot before the policy considers a handback. A
+known budget refusal retains the existing full-pool fallback. This marker
+is internal and requires no configuration or database changes.

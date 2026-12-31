@@ -158,7 +158,7 @@ func TestAnIdlePodRunsForItsTenantWithinTheBudget(t *testing.T) {
 }
 
 func resumeRefused(pod string) func(*policy.Policy) []string {
-	return func(p *policy.Policy) []string { return describe(p.ResumeRefused(pod)) }
+	return func(p *policy.Policy) []string { return describe(p.ResumeRefused(pod, false)) }
 }
 
 // The pool is the one count of pods that run, and the policy's may lag it

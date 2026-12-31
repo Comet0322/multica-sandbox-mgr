@@ -27,6 +27,8 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ### Fixed
 
+- A failed sandbox listing no longer forces a full-pool handback when
+  an owner first resumes with spare capacity.
 - Background warm replenishment leaves room for a queued resume between
   the donor handback and the capacity check. No configuration or schema change.
 - Keep an earlier restore first when its pausing donor also receives

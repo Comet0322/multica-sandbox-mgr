@@ -336,3 +336,35 @@ func TestCancelledRestoreReleasesRetry(t *testing.T) {
 		t.Fatal(p.order)
 	}
 }
+
+type staleResumePool struct{ *fakePool }
+
+func (p staleResumePool) Pod(id string) (core.PodInfo, bool) {
+	info, ok := p.fakePool.Pod(id)
+	info.ResumeDeferred = true
+	return info, ok
+}
+
+func TestStaleResumeDoesNotForceFullBudget(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 20, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	r.core.Connect(r.source, staleResumePool{r.pool})
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 2
+	r.source.addTask("A", policy.KindPool, "again", "issue:x", "alice", 0)
+	for i := 1; i <= 3; i++ {
+		r.dispatch()
+		r.core.Touch()
+		if _, backs := r.pool.snapshot(); len(backs) != 0 {
+			t.Fatal(backs)
+		}
+		if calls := r.pool.pauseCalls(); len(calls) != i+1 {
+			t.Fatal(calls)
+		}
+	}
+	r.pool.resumed("x")
+	if got := r.next("x"); got != "again" {
+		t.Fatal(got)
+	}
+}

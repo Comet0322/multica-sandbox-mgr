@@ -417,20 +417,22 @@ func (p *Policy) PodLost(pod, failReason, endReason string) []Decision {
 // the policy last heard (a create in flight). The pod is held again for its
 // key, paused, and its task is placed again with the budget taken as full:
 // a warm or idle pod gives way, or the task waits for a pod.
-func (p *Policy) ResumeRefused(pod string) []Decision {
+// An unavailable listing says nothing about fullness. Wait for the next
+// dispatch snapshot before considering any handback in that case.
+func (p *Policy) ResumeRefused(pod string, unknown bool) []Decision {
 	pd := p.pods[pod]
 	if pd == nil || len(pd.tasks) == 0 || slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.started }) {
 		return nil
 	}
 	paid := slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.reclaimed })
 	for _, ts := range pd.tasks {
-		ts.reclaimed, ts.awaitCapacity = paid, paid
+		ts.reclaimed, ts.awaitCapacity = paid, paid || unknown
 		p.wait(ts)
 	}
 	pd.tasks = nil
 	now := p.cfg.Now()
 	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
-	if paid || p.cfg.MaxPods == 0 {
+	if paid || unknown || p.cfg.MaxPods == 0 {
 		return nil // the pool keeps the budget: the next event places it
 	}
 	if len(p.cfg.Routes) > 0 {

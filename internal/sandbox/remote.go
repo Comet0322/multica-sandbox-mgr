@@ -1573,7 +1573,7 @@ func (pd *remotePod) info() PodInfo {
 	if registering {
 		generation = max(generation, pd.serveGen)
 	}
-	return PodInfo{Registering: registering, Generation: generation, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
+	return PodInfo{ResumeDeferred: pd.retryTopUp, Registering: registering, Generation: generation, ID: pd.id, Label: string(pd.id), State: state, CreatedAt: pd.createdAt, LastSeen: pd.lastSeen, Reason: pd.reason}
 }
 
 // PutFiles is not supported.

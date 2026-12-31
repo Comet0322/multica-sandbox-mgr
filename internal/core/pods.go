@@ -224,7 +224,9 @@ func (c *Core) callPool(ctx context.Context, call poolCall) {
 		err := c.pool.Resume(ctx, call.pod)
 		switch {
 		case errors.Is(err, ErrNoRoom):
-			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod)
+			info, ok := c.pool.Pod(call.pod)
+			unknown := !ok || info.ResumeDeferred
+			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod, "capacity_unknown", unknown)
 			c.mu.Lock()
 			if pd := c.held[call.pod]; pd != nil {
 				pd.refused = nil
@@ -236,7 +238,7 @@ func (c *Core) callPool(ctx context.Context, call poolCall) {
 				pd.queue = nil
 				c.releaseRetryLocked(pd, "")
 			}
-			c.applyLocked(c.policy.ResumeRefused(call.pod))
+			c.applyLocked(c.policy.ResumeRefused(call.pod, unknown))
 			c.mu.Unlock()
 		case err != nil:
 			c.log.Warn("resume a paused pod; it is found lost", "pod_id", call.pod, "error", err)

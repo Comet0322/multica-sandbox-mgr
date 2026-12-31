@@ -130,6 +130,9 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
+	// ResumeDeferred marks a queued resume refused for lack of a fresh
+	// listing. Even if polling recovered since then, it did not prove full.
+	ResumeDeferred bool `json:"-"`
 	// ReservedDeletion marks a paused owner waiting for an accepted
 	// restore on a retiring slot omitted from the live pod count.
 	ReservedDeletion bool `json:"-"`
