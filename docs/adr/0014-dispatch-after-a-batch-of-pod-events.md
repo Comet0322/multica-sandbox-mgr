@@ -69,8 +69,10 @@ the retiring pod still counts until its deletion is confirmed.
 A task can wait between claim and placement. For a running pod returning
 from a hold, the manager saves its resume placement order in the existing
 nullable `pods.since` column. It advances by at least one microsecond,
-including across a clock rollback or a leader change. Sibling placements
-keep the first value. This is a logical ordering key only. Idle eviction,
+including across a clock rollback. A new leader seeds that order from
+the surviving running rows. The record keeps no global high-water mark
+for placements that have already ended. Sibling placements keep the
+first value. This is a logical ordering key only. Idle eviction,
 the inventory's idle age and hold or linger deadlines use the new phase's
 own times. Task age and claim time are independent.
 
