@@ -91,7 +91,10 @@ several concurrent donors originally backed a particular owner.
 A retirement can disappear from live inventory before the replacement
 appears as starting. If all vacancies plus starts on the same backing
 match outstanding retirement decisions, consider further retirements
-only for uncovered demand. A vacancy and the start that later fills it
+only for uncovered demand. Recheck current work by tenant and backing.
+A cancelled task or a claim covered elsewhere leaves the vacancy open
+to other tenants. A real start remains charged to capacity even when
+its original queue no longer needs it. A vacancy and the start that later fills it
 represent one slot. Neither represents a completed placement.
 
 For ordinary queued work, preserve a tenant's ready idle matches up to

@@ -38,3 +38,60 @@ func TestCommittedReplacementBetweenDeletionAndCreate(t *testing.T) {
 		t.Fatalf("retired more than B needs: %v", backs)
 	}
 }
+
+func TestVacatedRoomForAReturningLender(t *testing.T) {
+	for _, mode := range []string{"cancelled", "served on own pod"} {
+		t.Run(mode, func(t *testing.T) {
+			maxPods := 3
+			if mode != "cancelled" {
+				maxPods++
+			}
+
+			r := newRig(t, core.Config{MaxPods: maxPods}, tenant("A", policy.TenantSettings{}), tenant("B", policy.TenantSettings{}), tenant("C", policy.TenantSettings{Guarantee: 1, LendingLimit: 1}))
+			for _, id := range []string{"one", "two", "three"} {
+				r.pool.add(id, "A", "B", "C")
+				r.source.add("A", id, "alice", 0)
+				r.dispatch()
+				if r.next(id) != id {
+					t.Fatal(id)
+				}
+			}
+			if mode != "cancelled" {
+				r.pool.add("self", "A", "B", "C")
+				r.source.add("B", "self", "bob", 0)
+				r.dispatch()
+				if r.next("self") != "self" {
+					t.Fatal("missing initial B task")
+				}
+			}
+			r.source.add("B", "waiting", "bob", time.Minute)
+			r.core.TaskEnded("one", "one", "done")
+			r.dispatch()
+			if _, b := r.pool.snapshot(); len(b) != 1 {
+				t.Fatalf("first %v", b)
+			}
+			r.pool.lose("one")
+			if mode == "cancelled" {
+				r.source.mu.Lock()
+				delete(r.source.queues, "B")
+				r.source.mu.Unlock()
+			} else {
+				r.core.TaskEnded("self", "self", "done")
+				r.dispatch()
+				if r.next("self") != "waiting" {
+					t.Fatal("B did not reuse its own pod")
+				}
+			}
+			r.source.add("C", "third", "chris", time.Minute)
+			r.source.add("A", "renew", "alice", time.Minute)
+			r.core.TaskEnded("two", "two", "done")
+			r.dispatch()
+			if _, b := r.pool.snapshot(); len(b) != 1 {
+				t.Fatalf("unneeded retirement %v", b)
+			}
+			if r.next("two") != "renew" {
+				t.Fatal("no renewal")
+			}
+		})
+	}
+}

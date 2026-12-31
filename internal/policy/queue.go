@@ -357,24 +357,42 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest, covered map[Target]int) De
 // pod paused is the one whose linger ends first. The pod that
 // starts in its room counts for the tenant. Nil when nothing is to go.
 func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int, waiting bool) Decision {
+	// A retirement is an intention, not a physical reservation. Recheck
+	// demand before charging a vacancy or an in-progress start. A real
+	// start whose original queue is covered becomes anonymous supply.
+	promised := !p.full(req, tg.Kind)
+	if promised && waiting {
+		return nil
+	}
 	starting, assigned := 0, 0
+	remaining := map[string]int{}
 	for _, t := range p.startingFor {
-		if p.same(t.Kind, tg.Kind) {
-			starting++
-			if t.Tenant == tg.Tenant {
-				assigned++
+		if !p.same(t.Kind, tg.Kind) {
+			continue
+		}
+		if !waiting && (promised || req.Starting > 0) {
+			if !slices.Contains(req.Tenants, t.Tenant) {
+				continue
 			}
+			if _, seen := remaining[t.Tenant]; !seen {
+				_, remaining[t.Tenant] = p.wanted([]string{t.Tenant}, req.Kinds, t)
+			}
+			if remaining[t.Tenant] <= 0 {
+				continue
+			}
+			remaining[t.Tenant]--
+		}
+		starting++
+		if t.Tenant == tg.Tenant {
+			assigned++
 		}
 	}
-	// A retired slot remains assigned between its disappearance from Live
-	// and its replacement entering Starting. Count it once on this backing.
-	promised := !p.full(req, tg.Kind)
 	if promised {
 		room := p.cfg.MaxPods - p.livePods
 		if route, ok := p.cfg.Routes[tg.Kind]; ok {
 			room = route.Max - p.capacity[route.Runtime].Live
 		}
-		if waiting || room <= 0 || room+req.Starting != starting {
+		if room <= 0 || room+req.Starting != starting {
 			return nil
 		}
 	}

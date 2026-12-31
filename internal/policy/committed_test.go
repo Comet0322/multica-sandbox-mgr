@@ -140,3 +140,54 @@ func TestBelowShareCannotProtectUnusableIdle(t *testing.T) {
 		t.Fatal(ds)
 	}
 }
+
+func TestVacancyNeedsCurrentUncoveredDemand(t *testing.T) {
+	for _, mode := range []string{"cancelled", "partial", "unknown", "in flight", "already placed", "idle covers one", "new queue", "started", "full and started"} {
+		t.Run(mode, func(t *testing.T) {
+			p, r := turnover(t, []int{5, 2, 2, 1, 7}, []int{1, 2, 14, 1, 2})
+			p.startingFor = []Target{{"b", KindPool}, {"b", KindPool}}
+			r.LivePods = 18
+			p.TaskEnded("e0", "done")
+			q := p.Queued("b")
+			switch mode {
+			case "cancelled":
+				p.PendingChanged("b", KindPool, nil)
+			case "partial":
+				p.PendingChanged("b", KindPool, q[:1])
+			case "unknown":
+				p.PendingUnknown("b", KindPool)
+			case "in flight", "already placed":
+				p.PodAcquired("warm", "b")
+				p.startingFor = append(p.startingFor, Target{"b", KindPool})
+				c := &claimInFlight{id: 44, target: Target{"b", KindPool}, pod: p.pods["warm"], hint: &q[0]}
+				p.inFlight[c.id] = c
+				c.pod.claim = c
+				if mode == "already placed" {
+					p.ClaimReturned(c.id, &Task{ID: q[0].ID, Tenant: "b", Kind: KindPool}, false)
+				}
+			case "idle covers one":
+				p.TaskEnded("b0", "done")
+			case "new queue":
+				q[0].ID = "different"
+				q[1].Priority = 99
+				p.PendingChanged("b", KindPool, q)
+			case "full and started":
+				r.LivePods = 20
+				r.Starting = 2
+				p.PendingChanged("b", KindPool, nil)
+			case "started":
+				r.Starting = 1
+				r.LivePods = 19
+				p.PendingChanged("b", KindPool, q[:1])
+			}
+			ds := p.RequestClaim(r)
+			if mode == "new queue" {
+				if len(p.startingFor) != 3 || p.startingFor[2].Tenant != "d" {
+					t.Fatal(ds, p.startingFor)
+				}
+			} else if len(p.startingFor) != 2 {
+				t.Fatalf("double retirement: %v %v", ds, p.startingFor)
+			}
+		})
+	}
+}
