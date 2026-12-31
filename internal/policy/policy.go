@@ -209,6 +209,9 @@ type taskState struct {
 	pod     *podState
 	// waitingSince is set while the task waits for a pod.
 	waitingSince time.Time
+	// A handback already paid for this placement. After a refusal
+	// reconsider it only with a new dispatch tick's capacity snapshot.
+	reclaimed, awaitCapacity bool
 }
 
 type claimInFlight struct {
@@ -417,13 +420,15 @@ func (p *Policy) ResumeRefused(pod string) []Decision {
 	if pd == nil || len(pd.tasks) == 0 || slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.started }) {
 		return nil
 	}
+	paid := slices.ContainsFunc(pd.tasks, func(t *taskState) bool { return t.reclaimed })
 	for _, ts := range pd.tasks {
+		ts.reclaimed, ts.awaitCapacity = paid, paid
 		p.wait(ts)
 	}
 	pd.tasks = nil
 	now := p.cfg.Now()
 	pd.phase, pd.since, pd.until = PhaseHeld, now, now.Add(p.holdTimeout(pd.tenant))
-	if p.cfg.MaxPods == 0 {
+	if paid || p.cfg.MaxPods == 0 {
 		return nil // the pool keeps the budget: the next event places it
 	}
 	if len(p.cfg.Routes) > 0 {
@@ -746,6 +751,7 @@ func (p *Policy) warmPod(tenant string, kind Kind, claimedOn *podState) *podStat
 func (p *Policy) put(pd, giveWay *podState, ts *taskState) []Decision {
 	var ds []Decision
 	if giveWay != nil {
+		ts.reclaimed = true
 		ds = append(ds, p.delete(giveWay, Delete{Pod: giveWay.id, Reason: reasonGiveWay}))
 	}
 	paused := pd.phase.Paused()
@@ -794,6 +800,10 @@ func (p *Policy) placeWaiting() []Decision {
 	var ds []Decision
 	still := p.waiting[:0]
 	for _, ts := range p.waiting {
+		if ts.awaitCapacity {
+			still = append(still, ts)
+			continue
+		}
 		if pd, giveWay := p.placeFor(ts, nil); pd != nil {
 			ds = append(ds, p.put(pd, giveWay, ts)...)
 			continue

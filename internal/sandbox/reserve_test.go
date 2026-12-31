@@ -127,6 +127,10 @@ func TestFencedReservedResume(t *testing.T) {
 }
 
 func restoreBeforePause(t *testing.T, takeover bool) (*RemoteService, *sandboxtest.Service, PodID, PodID, PodID, *atomic.Int32) {
+	return restoreWithDelete(t, takeover, false)
+}
+
+func restoreWithDelete(t *testing.T, takeover, deferDelete bool) (*RemoteService, *sandboxtest.Service, PodID, PodID, PodID, *atomic.Int32) {
 	var resumes atomic.Int32
 	f := sandboxtest.New(t)
 	_, owner, ending := waitingResume(t, f, nil)
@@ -140,6 +144,10 @@ func restoreBeforePause(t *testing.T, takeover bool) (*RemoteService, *sandboxte
 				return
 			}
 			req.URL.Path = strings.Replace(req.URL.Path, "/fenced", "", 1)
+			if deferDelete && req.Method == http.MethodDelete {
+				w.WriteHeader(http.StatusAccepted)
+				return
+			}
 			if strings.HasSuffix(req.URL.Path, "/resume") {
 				sb, _ := f.Get(strings.Split(req.URL.Path, "/")[3])
 				if req.Header.Get("X-Sandbox-Revision") != strconv.Itoa(sb.Revision) || runningSandboxes(f) >= 3 || sb.State != sandboxtest.Paused {

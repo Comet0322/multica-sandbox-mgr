@@ -272,6 +272,7 @@ func (c *Core) canDispatch(ctx context.Context) bool {
 // record that cannot be written stops every claim: a claimed task must be
 // in the record before a pod gets it.
 func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bool {
+	refreshCapacity := tick
 	idleOnly := false
 	var tried []policy.Target
 	exhausted := map[string]bool{}
@@ -302,9 +303,10 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 		}
 		order := c.servedLocked(claimable)
 		req := policy.ClaimRequest{
-			IdleOnly: idleOnly, Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
+			RefreshCapacity: refreshCapacity, IdleOnly: idleOnly, Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
+		refreshCapacity = false
 		ds := c.policy.RequestClaim(req)
 		claim, acquire := c.applyLocked(ds)
 		c.mu.Unlock()

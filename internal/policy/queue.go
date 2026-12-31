@@ -191,6 +191,8 @@ func (p *Policy) claimAnswered(tg Target, t *Task, failed bool) {
 // ClaimRequest asks for a claim, with what the caller knows of the pods the
 // policy does not hold.
 type ClaimRequest struct {
+	// First evaluation of a new dispatch tick, before any Acquire retries.
+	RefreshCapacity bool
 	// ReservedDeletions names accepted restore owners absent from LivePods
 	// because the deletion providing their slot is still being confirmed.
 	ReservedDeletions []string
@@ -232,6 +234,11 @@ type ClaimRequest struct {
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.capacity = req.Capacity
 	p.livePods = req.LivePods
+	if req.RefreshCapacity {
+		for _, ts := range p.waiting {
+			ts.awaitCapacity = false
+		}
+	}
 	if req.IdleOnly && (len(p.waiting) != 0 || len(req.Kinds) != 1) {
 		return nil
 	}
@@ -242,6 +249,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	replacing := map[string]bool{}
 	covered := map[Target]int{}
 	for _, ts := range p.waiting {
+		if ts.awaitCapacity {
+			continue
+		}
 		runtime := p.cfg.Routes[ts.Kind].Runtime
 		if replacing[runtime] || p.cfg.MaxPods > 0 && !p.mayTakePod(ts.Tenant) {
 			continue

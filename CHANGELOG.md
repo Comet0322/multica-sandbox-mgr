@@ -27,6 +27,10 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ### Fixed
 
+- Keep an earlier restore first when its pausing donor also receives
+  work. Reuse one confirmed or pending handback and bound replanning
+  after a capacity refusal. No configuration or schema changes.
+
 - Keep a shared warm pod available to another eligible workspace when
   the first workspace has a ready alternative in a two-pod pool of
   warm candidates. Preserve fair order.

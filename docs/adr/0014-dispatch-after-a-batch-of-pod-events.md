@@ -134,3 +134,18 @@ owners, with no starts and enough matching placements including idle
 pods to fill the backing. Otherwise retain the vacancy. Live inventory
 and its monitoring metrics keep their physical meaning. No additional
 storage, configuration or upgrade step is required.
+
+### A task returns to a donor during its pause
+
+When a restore already waits for this donor, count that placement and
+the donor once each. If a second release is pending, keep the donor
+live until its pause is confirmed and reserve the second release for
+its return. The first free slot goes to the earlier owner. Each HTTP
+resume still requires a current listing, fencing and physical capacity.
+
+If the pool refuses a restore after a pod has already given way, defer
+replanning that task until the next dispatch tick reads capacity.
+Another placement may have taken the slot by then. A refusal before
+any handback can still trigger the existing immediate fallback.
+No durable fields change. Takeover reconstructs reservations from the
+record and listing, so the original pairing is not guaranteed.

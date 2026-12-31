@@ -259,3 +259,33 @@ func TestALingeringPodLingersThroughARestart(t *testing.T) {
 		t.Fatalf("pool calls %v, want no resume", calls)
 	}
 }
+
+func TestRefusedAfterHandbackWaitsForFreshCapacity(t *testing.T) {
+	r := newRig(t, core.Config{HoldTimeout: time.Hour, MaxPods: 2}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("x", "A")
+	r.runOn("x", "t1", "issue:1")
+	r.pool.add("i", "A")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 3
+	r.source.addTask("A", policy.KindPool, "t2", "issue:1", "alice", 0)
+	for n := 1; n <= 4; n++ {
+		if n == 2 {
+			r.pool.lose("i")
+		} // no new start has taken the vacated slot
+		r.dispatch()
+		r.core.Touch()
+		if _, backs := r.pool.snapshot(); len(backs) != 1 {
+			t.Fatalf("tick %d handbacks %v", n, backs)
+		}
+		if calls := r.pool.pauseCalls(); len(calls) != 1+n {
+			t.Fatalf("tick %d calls %v", n, calls)
+		}
+		if n < 4 && r.next("x") != "" {
+			t.Fatal("delivery before accepted resume")
+		}
+	}
+	r.pool.resumed("x")
+	if got := r.next("x"); got != "t2" {
+		t.Fatalf("delivery %s", got)
+	}
+}
