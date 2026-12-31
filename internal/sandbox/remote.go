@@ -886,8 +886,6 @@ func (r *RemoteService) followLocked(pd *remotePod, remote map[string]remoteSand
 			r.failLocked(Failure{At: now, Pod: pd.id, Phase: PhaseStart, Kind: FailResume, What: why, Advice: adviceRunAgain})
 			r.loseLocked(pd, why, now)
 			return stepLose, why
-		case state == remotePaused && pd.after != "" && !r.afterPausedLocked(pd):
-			// Waits for the pause whose room it takes.
 		case state == remotePaused && !r.resumeFitsLocked(pd, remote):
 		// On adoption another live sandbox can still be giving way.
 		case state == remotePaused && now.Sub(pd.calledAt) > askAgain && !now.Before(pd.transition.Until):
@@ -1258,8 +1256,13 @@ func (r *RemoteService) resumeFitsLocked(pd *remotePod, remote map[string]remote
 			continue
 		}
 		// A later placement may still have a live pod finishing its pause.
-		if o.state == PodResuming && o.askedAt.IsZero() && o.seq > pd.seq && remote[string(o.id)].Status.State == remotePaused {
-			continue
+		if o.state == PodResuming && o.askedAt.IsZero() && remote[string(o.id)].Status.State == remotePaused {
+			// A waiting owner and its still-live donor occupy only one
+			// slot. Keep released reservations ahead of an owner trying
+			// to use an unrelated slot while its donor is still running.
+			if r.donorLiveLocked(o) || !r.donorLiveLocked(pd) && o.seq > pd.seq {
+				continue
+			}
 		}
 		n++
 	}
@@ -1306,28 +1309,15 @@ func (r *RemoteService) pausingFreeLocked() PodID {
 	return first.id
 }
 
-// afterPausedLocked reports whether the room a waiting resume was promised
-// is free: the pod it waits for is paused or gone, or, if that pod runs on
-// after all, the budget has room beside the waiting pod itself. Callers
-// hold r.mu.
-func (r *RemoteService) afterPausedLocked(pd *remotePod) bool {
-	if r.deleting[pd.after] {
+// donorLiveLocked reports whether the pending pause or deletion is
+// still charged to capacity. A resume may take an earlier confirmed free
+// slot, but never a slot promised to a different owner.
+func (r *RemoteService) donorLiveLocked(pd *remotePod) bool {
+	if pd.after == "" {
 		return false
 	}
 	q := r.pods[pd.after]
-	if q == nil || q.state == PodPaused || q.state == PodLost {
-		return true
-	}
-	if q.state == PodPausing {
-		return false
-	}
-	n := r.reservedLocked()
-	for _, o := range r.pods {
-		if o != pd && o.state != PodLost && o.state != PodPaused {
-			n++
-		}
-	}
-	return n < r.cfg.MaxPods
+	return r.deleting[pd.after] || q != nil && q.state != PodPaused && q.state != PodLost
 }
 
 // MarkTask writes the task the sandbox runs into its metadata.

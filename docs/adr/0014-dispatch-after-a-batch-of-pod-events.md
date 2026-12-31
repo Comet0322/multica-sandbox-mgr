@@ -55,8 +55,11 @@ quota and returns the warm pod to fair order. It gives no permission to
 start the owner yet. A failed reservation leaves the existing give-way
 path intact. No placement crosses tenants or issue owners.
 
-The remote pool confirms the release and checks physical capacity before
-sending a fenced resume. A second owner cannot take the same slot. A new
+The remote pool confirms a release and checks physical capacity before
+sending a fenced resume. When an unrelated slot opens first, a waiting
+owner can use it and relinquish its original pairing under the pool lock.
+An owner whose own slot has opened takes precedence. A second owner
+cannot take the same slot. A new
 leader reconstructs outstanding reservations from the desired states and
 the service listing before reporting live capacity. If a pause fails,
 the retiring pod still counts until its deletion is confirmed.

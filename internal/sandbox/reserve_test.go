@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"sandbox-manager/internal/sandbox/sandboxtest"
 )
@@ -50,15 +51,15 @@ func TestReserveResumeWithOneRealPause(t *testing.T) {
 	if err := r.Resume(t.Context(), "a"); err != nil {
 		t.Fatal(err)
 	}
-	if stateOf(t, r, "a") != PodPaused || r.roomLocked() || r.afterPausedLocked(r.pods["a"]) || !r.pods["a"].askedAt.IsZero() {
+	if stateOf(t, r, "a") != PodPaused || r.roomLocked() || r.resumeFitsLocked(r.pods["a"], nil) || !r.pods["a"].askedAt.IsZero() {
 		t.Fatal("pending pause consumed prematurely")
 	}
 	r.pods["q"].state = PodHeld
-	if r.afterPausedLocked(r.pods["a"]) {
+	if r.resumeFitsLocked(r.pods["a"], nil) {
 		t.Fatal("failed pause released a slot")
 	}
 	r.pods["q"].state = PodPaused
-	if !r.afterPausedLocked(r.pods["a"]) || !r.resumeFitsLocked(r.pods["a"], nil) {
+	if !r.resumeFitsLocked(r.pods["a"], nil) {
 		t.Fatal("no room after pause confirmed")
 	}
 }
@@ -98,52 +99,9 @@ func TestTakeoverDuringReservedResume(t *testing.T) {
 func TestFencedReservedResume(t *testing.T) {
 	for _, fail := range []bool{false, true} {
 		t.Run(map[bool]string{false: "slow", true: "failed"}[fail], func(t *testing.T) {
-			f := sandboxtest.New(t)
-			_, owner, ending := waitingResume(t, f, nil)
+			r, f, owner, ending, _, resumes := restoreBeforePause(t, false)
 			if fail {
 				f.FailNextPause(string(ending))
-			}
-			var resumes atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-				if req.Method != "GET" {
-					if !strings.HasPrefix(req.URL.Path, "/v1/fenced/") || req.Header.Get("X-Sandbox-Term") != "17" {
-						t.Error("mutation without fence")
-					}
-					if req.URL.Path == "/v1/fenced/barrier" {
-						w.WriteHeader(204)
-						return
-					}
-					req.URL.Path = strings.Replace(req.URL.Path, "/fenced", "", 1)
-					if strings.HasSuffix(req.URL.Path, "/resume") {
-						sb, _ := f.Get(string(owner))
-						if req.Header.Get("X-Sandbox-Revision") != strconv.Itoa(sb.Revision) || runningSandboxes(f) >= 3 || sb.State != sandboxtest.Paused {
-							t.Error("unsafe resume")
-						}
-						resumes.Add(1)
-					}
-				}
-				f.Config.Handler.ServeHTTP(w, req)
-			}))
-			defer srv.Close()
-			cfg := strictConfig(t, srv.URL)
-			cfg.MaxPods = 3
-			r, err := NewRemote(cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var held []Held
-			for _, sb := range f.Sandboxes() {
-				id := PodID(sb.ID)
-				held = append(held, Held{ID: id, Paused: id == ending || id == owner})
-			}
-			if err := r.Adopt(t.Context(), held); err != nil {
-				t.Fatal(err)
-			}
-			if !r.TryResumeAfterPause(owner) {
-				t.Fatal("no reservation")
-			}
-			if err := r.Resume(t.Context(), owner); err != nil {
-				t.Fatal(err)
 			}
 			for range 3 {
 				r.tick(t.Context())
@@ -163,6 +121,144 @@ func TestFencedReservedResume(t *testing.T) {
 			}
 			if fail && stateOf(t, r, ending) != PodLost {
 				t.Fatal("pause failure not observed")
+			}
+		})
+	}
+}
+
+func restoreBeforePause(t *testing.T, takeover bool) (*RemoteService, *sandboxtest.Service, PodID, PodID, PodID, *atomic.Int32) {
+	var resumes atomic.Int32
+	f := sandboxtest.New(t)
+	_, owner, ending := waitingResume(t, f, nil)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != "GET" {
+			if req.Header.Get("X-Sandbox-Term") != "17" || !strings.HasPrefix(req.URL.Path, "/v1/fenced/") {
+				t.Error("not fenced")
+			}
+			if req.URL.Path == "/v1/fenced/barrier" {
+				w.WriteHeader(204)
+				return
+			}
+			req.URL.Path = strings.Replace(req.URL.Path, "/fenced", "", 1)
+			if strings.HasSuffix(req.URL.Path, "/resume") {
+				sb, _ := f.Get(string(owner))
+				if req.Header.Get("X-Sandbox-Revision") != strconv.Itoa(sb.Revision) || runningSandboxes(f) >= 3 || sb.State != sandboxtest.Paused {
+					t.Error("unsafe resume")
+				}
+				resumes.Add(1)
+			}
+		}
+		f.Config.Handler.ServeHTTP(w, req)
+	}))
+	t.Cleanup(s.Close)
+	cfg := strictConfig(t, s.URL)
+	cfg.MaxPods = 3
+	r, err := NewRemote(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var held []Held
+	var alt PodID
+	for _, sb := range f.Sandboxes() {
+		id := PodID(sb.ID)
+		held = append(held, Held{ID: id, Paused: id == ending || (!takeover && id == owner)})
+		if id != owner && id != ending {
+			alt = id
+		}
+	}
+	if err := r.Adopt(t.Context(), held); err != nil {
+		t.Fatal(err)
+	}
+	if !takeover {
+		if !r.TryResumeAfterPause(owner) {
+			t.Fatal("reserve")
+		}
+		if err := r.Resume(t.Context(), owner); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return r, f, owner, ending, alt, &resumes
+}
+
+func TestReservedResumeUsesAnEarlierFreeSlot(t *testing.T) {
+	for _, mode := range []string{"takeover", "placement"} {
+		t.Run(mode, func(t *testing.T) {
+			r, f, owner, ending, alt, resumes := restoreBeforePause(t, mode == "takeover")
+			f.Hold(false, false)
+			if err := r.Pause(t.Context(), alt); err != nil {
+				t.Fatal(err)
+			}
+			for range 6 {
+				r.tick(t.Context())
+				if runningSandboxes(f) > 3 {
+					t.Fatal("capacity")
+				}
+			}
+			if stateOf(t, r, ending) != PodPausing || stateOf(t, r, alt) != PodPaused {
+				t.Fatalf("fixture: %s %s", stateOf(t, r, ending), stateOf(t, r, alt))
+			}
+			if stateOf(t, r, owner) != PodHeld || resumes.Load() != 1 {
+				t.Errorf("owner=%v physical=%d live=%d, other pause complete but original still pausing", stateOf(t, r, owner), runningSandboxes(f), livePods(r))
+			}
+			f.Settle()
+			for range 4 {
+				r.tick(t.Context())
+			}
+			if stateOf(t, r, owner) != PodHeld {
+				t.Fatal("stuck")
+			}
+		})
+	}
+}
+
+func TestTwoReservationsUseOnlyOneReleasedSlot(t *testing.T) {
+	for _, otherReserved := range []bool{true, false} {
+		t.Run(map[bool]string{true: "reserved", false: "spare"}[otherReserved], func(t *testing.T) {
+			cfg := strictConfig(t, "http://localhost")
+			cfg.MaxPods = 3
+			r, err := NewRemote(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.term = "17"
+			remote := map[string]remoteSandbox{}
+			for i, id := range []PodID{"a", "b", "x", "y", "z"} {
+				pd := &remotePod{id: id, seq: uint64(i + 1), state: PodPausing}
+				if i < 2 {
+					pd.state = PodPaused
+					var sb remoteSandbox
+					sb.Status.State = remotePaused
+					remote[string(id)] = sb
+				}
+				r.pods[id] = pd
+			}
+			results := make(chan bool, 2)
+			for _, id := range []PodID{"a", "b"} {
+				go func() { results <- r.TryResumeAfterPause(id) }()
+			}
+			if !<-results || !<-results {
+				t.Fatal("could not reserve both pauses")
+			}
+			a, b := r.pods["a"], r.pods["b"]
+			if a.after == b.after || a.after == "" || b.after == "" {
+				t.Fatal("duplicate reservation")
+			}
+			if otherReserved {
+				r.pods[b.after].state = PodPaused
+			} else {
+				r.pods["z"].state = PodPaused
+			}
+			var got []PodID
+			for _, pd := range []*remotePod{a, b} {
+				if step, _ := r.followLocked(pd, remote, time.Now()); step == stepResume {
+					got = append(got, pd.id)
+					if pd.after != "" || pd.askedAt.IsZero() {
+						t.Fatal("issued resume still pending")
+					}
+				}
+			}
+			if len(got) != 1 || otherReserved && got[0] != b.id || livePods(r) > 3 {
+				t.Fatalf("admitted %v, live %d", got, livePods(r))
 			}
 		})
 	}
