@@ -149,3 +149,16 @@ Another placement may have taken the slot by then. A refusal before
 any handback can still trigger the existing immediate fallback.
 No durable fields change. Takeover reconstructs reservations from the
 record and listing, so the original pairing is not guaranteed.
+
+### Replenishment during restore
+
+The core announces each queued resume locally before settling handbacks.
+Otherwise a successful list between deletion and resume can refill the
+vacancy on every dispatch tick. Only the owning runtime reduces its budget
+for fresh creates, once per paused owner. Live owners already count.
+An outstanding create key still needs reconciliation. Resume consumes its
+notice under the same lock as the room check, including on refusal.
+A removed owner no longer counts. A new leader rebuilds placements from
+the dispatch record and the service listing. No notice is persisted.
+This does not reserve physical capacity against another admitted restore
+or permit delivery before the new generation registers.

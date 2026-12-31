@@ -553,3 +553,48 @@ func TestRemoteAWaitingResumeWhoseSandboxEndsIsLost(t *testing.T) {
 		t.Fatalf("%s, want lost", got)
 	}
 }
+
+func TestTopUpBetweenDeleteAndResume(t *testing.T) {
+	for _, cancel := range []bool{false, true} {
+		f := sandboxtest.New(t)
+		r, id, _ := heldPod(t, f, nil)
+		ctx := t.Context()
+		if err := r.Pause(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		r.tick(ctx)
+		spare := registerRemote(r, f.Sandboxes()[1].Env[PodTicketEnv])
+		if got, err := r.Create(ctx); got != spare || err != nil {
+			t.Fatal(got, err)
+		}
+		r.Want(3)
+		r.ExpectResume(id)
+		if err := r.Delete(ctx, spare, AuditLabel{}); err != nil {
+			t.Fatal(err)
+		}
+		// The two unrelated slots may fill while the owner waits.
+		for range 7 {
+			r.tick(ctx)
+		}
+		if f.Creates() != 4 {
+			t.Fatalf("creates %d, want owner, donor and two replacements", f.Creates())
+		}
+		if cancel {
+			if err := r.Delete(ctx, id, AuditLabel{}); err != nil {
+				t.Fatal(err)
+			}
+			r.tick(ctx)
+			if f.Creates() != 5 {
+				t.Fatal("removed owner left a reservation")
+			}
+			continue
+		}
+		if err := r.Resume(ctx, id); err != nil {
+			t.Fatal(err)
+		}
+		r.tick(ctx)
+		if stateOf(t, r, id) != PodHeld || f.Creates() != 4 {
+			t.Fatal("resume lost its slot")
+		}
+	}
+}

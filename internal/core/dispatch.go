@@ -36,6 +36,11 @@ func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire *
 			c.log.Info("pod paused for its key", "pod_id", d.Pod, "task_id", d.Task)
 			c.calls = append(c.calls, poolCall{pod: d.Pod, resume: false})
 		case policy.Resume:
+			// A service poll can run between HandBack and Resume. Let
+			// the pool defer speculative creation until the queued call.
+			if pool, ok := c.pool.(interface{ ExpectResume(string) }); ok {
+				pool.ExpectResume(d.Pod)
+			}
 			c.log.Info("paused pod resumed for its task", "pod_id", d.Pod)
 			c.calls = append(c.calls, poolCall{pod: d.Pod, resume: true})
 		case policy.Fail:

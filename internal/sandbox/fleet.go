@@ -184,3 +184,9 @@ func (f *Fleet) Adopt(ctx context.Context, held []Held) error {
 }
 
 func (f *Fleet) LivePods(ctx context.Context) *LivePods { return f.livePods(ctx, f.Pod) }
+
+func (f *Fleet) ExpectResume(id PodID) {
+	if r := f.owner(id); r != nil {
+		r.ExpectResume(id)
+	}
+}

@@ -105,6 +105,8 @@ type RemoteService struct {
 }
 
 type remotePod struct {
+	expectedResumes int
+
 	id        PodID
 	ticket    string
 	seq       uint64
@@ -693,9 +695,13 @@ func (r *RemoteService) tick(ctx context.Context) {
 	if now.Before(r.wantUntil) {
 		want++
 	}
-	ready, live, waiting := 0, 0, 0
+	ready, live, waiting, expected := 0, 0, 0, 0
 	var free []*remotePod
 	for _, pd := range r.pods {
+		// Pausing and resuming pods already count toward live.
+		if pd.expectedResumes > 0 && pd.state == PodPaused {
+			expected++
+		}
 		if pd.state == PodStarting || pd.state == PodFree {
 			ready++
 		}
@@ -727,7 +733,7 @@ func (r *RemoteService) tick(ctx context.Context) {
 		r.log.Info("spare pod deleted", "pod", pd.id)
 	}
 	toCreate := 0
-	for ready+r.creating+toCreate < want && live+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
+	for ready+r.creating+toCreate < want && live+expected+len(r.deleting)+r.creating+toCreate < r.cfg.MaxPods {
 		toCreate++
 	}
 	// The first POST replays the outstanding key, even if demand fell.
@@ -1193,6 +1199,9 @@ func (r *RemoteService) TryResumeAfterPause(id PodID) bool {
 func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	unlock := r.lock()
 	pd := r.pods[id]
+	if pd != nil && pd.expectedResumes > 0 {
+		pd.expectedResumes--
+	}
 	switch {
 	case pd == nil || pd.state == PodLost:
 		unlock()
@@ -1571,3 +1580,12 @@ func (r *RemoteService) Exec(context.Context, PodID, Command) (Result, error) {
 }
 
 var _ Service = (*RemoteService)(nil)
+
+// ExpectResume pairs with one queued Resume. Only new background creates
+// yield to it. An unresolved create may already exist and must still replay.
+func (r *RemoteService) ExpectResume(id PodID) {
+	defer r.lock()()
+	if pd := r.pods[id]; pd != nil {
+		pd.expectedResumes++
+	}
+}

@@ -532,3 +532,10 @@ func (b backend) TaskRoute(podID, taskID, action string) (*multica.Route, bool) 
 	}}
 	return route, true
 }
+
+// ExpectResume only affects background replenishment. Resume still checks room.
+func (p *Pool) ExpectResume(id string) {
+	if svc, ok := p.svc.(interface{ ExpectResume(sandbox.PodID) }); ok {
+		svc.ExpectResume(sandbox.PodID(id))
+	}
+}

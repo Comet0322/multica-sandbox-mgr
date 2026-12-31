@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
@@ -287,5 +288,33 @@ func TestRefusedAfterHandbackWaitsForFreshCapacity(t *testing.T) {
 	r.pool.resumed("x")
 	if got := r.next("x"); got != "t2" {
 		t.Fatalf("delivery %s", got)
+	}
+}
+
+type replenishingPool struct {
+	*fakePool
+	order []string
+}
+
+func (p *replenishingPool) ExpectResume(id string) { p.order = append(p.order, "expect "+id) }
+func (p *replenishingPool) HandBack(ctx context.Context, id string, h core.HandBack) error {
+	p.order = append(p.order, "delete "+id)
+	return p.fakePool.HandBack(ctx, id, h)
+}
+func (p *replenishingPool) Resume(ctx context.Context, id string) error {
+	p.order = append(p.order, "resume "+id)
+	return p.fakePool.Resume(ctx, id)
+}
+func TestRestoreProtectsSlotBeforeHandBack(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 1, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	p := &replenishingPool{fakePool: r.pool}
+	r.core.Connect(r.source, p)
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.source.addTask("A", policy.KindPool, "second", "issue:x", "alice", 0)
+	r.dispatch()
+	if !slices.Equal(p.order, []string{"expect x", "delete w", "resume x"}) {
+		t.Fatal(p.order)
 	}
 }
