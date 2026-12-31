@@ -1,6 +1,12 @@
 # Sandbox Manager v0.6.0 部署指南
 
-這份指南適用於 Sandbox Manager 搭配 sandbox-service v0.8.0 的部署。範例讓 Multica 看得到兩種 sandbox runtime，並把 sandbox 容量限制在 `ns-a` 15 個 Pod、`ns-b` 5 個 Pod。
+這份指南適用於 Sandbox Manager 搭配 sandbox-service v0.9.0 的部署。範例讓 Multica 看得到兩種 sandbox runtime，並把 sandbox 容量限制在 `ns-a` 15 個 Pod、`ns-b` 5 個 Pod。
+
+### 既有部署升級
+
+先保留每個 namespace 的 Kubernetes `ResourceQuota`，暫停新流量並排空建立中的請求。sandbox-service 的 control 請採 `Recreate` 或等效切換，等舊副本和預熱程序完全停止才啟動新版。確認資料庫已套用 0008、0009，逐一確認 control 與 gateway 的版本和就緒狀態，再於各 namespace 試建 Pod。回退時保留兩個 migration。詳見[服務端升級與回退](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/DEPLOYMENT.md#pod-admission-upgrade)。
+
+停止舊 Manager 並確認沒有未完成的交付。先沿用原先單池設定驗證舊任務，再依下方步驟啟用多池。Manager 會套用 00004、00005。切換前後請沿用相同的帳號、instance、資料庫、加密金鑰與既有 daemon ID。回退前先排空新增的池並核對待確認的建立請求，詳見[切換步驟](RUNTIME-POOLS.md#migration-and-rollback)。
 
 | sandbox-service runtime | 允許放置的 namespace | Manager warm／max | Multica 顯示的機器名稱 |
 | --- | --- | --- | --- |
@@ -11,7 +17,7 @@
 
 ## 1. 設定 sandbox-service 的 namespace 與 runtime
 
-在 `ns-a`、`ns-b` 各部署 sandbox-service 的 namespace bundle，包含 Role、RoleBinding、Pod 的 owner Deployment 和 NetworkPolicy。用 service v0.8.0 的 `deploy/namespace/render.sh <sandbox-namespace> <service-namespace>`，帶入現有 service instance、ServiceAccount 和各 runtime 的 egress 檔。控制服務、gateway 和 Manager 放在工作池以外的 namespace。 [sandbox-service 部署指南](https://github.com/Comet0322/sandbox-service/blob/v0.8.0/docs/DEPLOYMENT.md#2-prepare-each-sandbox-namespace)
+在 `ns-a`、`ns-b` 各部署 sandbox-service 的 namespace bundle，包含 Role、RoleBinding、Pod 的 owner Deployment 和 NetworkPolicy。用 service v0.9.0 的 `deploy/namespace/render.sh <sandbox-namespace> <service-namespace>`，帶入現有 service instance、ServiceAccount 和各 runtime 的 egress 檔。控制服務、gateway 和 Manager 放在工作池以外的 namespace。 [sandbox-service 部署指南](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/DEPLOYMENT.md#2-prepare-each-sandbox-namespace)
 
 將以下設定合併到現有 sandbox-service `config.yaml`。保留資料庫、現有 clients、解密金鑰、egress 及其他 runtime。編號 42 是示例，請用比服務目前已發佈版本更高的 `runtimes_version`。相對路徑以 `config.yaml` 所在的目錄為準。
 
@@ -62,7 +68,7 @@ runtimes:
       max_size: 1Gi
 ```
 
-以實際的 Pod 模板、home volume 和 egress 檔取代範例。兩個模板都要執行 Multica daemon、安裝該池要提供的 agent CLI，並透過 `SANDBOX_MANAGER_URL` 連到 Manager 的 Pod listener。保留原有的 snapshot 隔離與 egress 規則。若 runtime 依部署政策使用模型 gateway，在該 runtime 設定 `model_egress: true`，並配置對應的 namespace 網路規則。修改 `runtimes` 之後，要在每個 service replica 的 `/v1/admin/runtimes` 確認 `version` 與 `newest` 已一致。 [公司 locked 範例](../deploy/company/sandbox-service/config.yaml) · [更新 runtime 設定](https://github.com/Comet0322/sandbox-service/blob/v0.8.0/docs/DEPLOYMENT.md#changing-runtimes-and-rolling-out)
+以實際的 Pod 模板、home volume 和 egress 檔取代範例。兩個模板都要執行 Multica daemon、安裝該池要提供的 agent CLI，並透過 `SANDBOX_MANAGER_URL` 連到 Manager 的 Pod listener。保留原有的 snapshot 隔離與 egress 規則。若 runtime 依部署政策使用模型 gateway，在該 runtime 設定 `model_egress: true`，並配置對應的 namespace 網路規則。修改 `runtimes` 之後，要在每個 service replica 的 `/v1/admin/runtimes` 確認 `version` 與 `newest` 已一致。 [公司 locked 範例](../deploy/company/sandbox-service/config.yaml) · [更新 runtime 設定](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/DEPLOYMENT.md#changing-runtimes-and-rolling-out)
 
 - `runtimes.<name>.namespaces` 是這個 runtime 可以放置 Pod 的清單，順序是新建 Pod 的嘗試順序。前一個 namespace 已滿或被標為不可用時，service 嘗試後面的 namespace。
 - `namespaces[].soft_cap` 是單一 sandbox-service instance 的放置上限。多個 instance 或其他工作共用同一 namespace 時，硬上限仍由下面的 `ResourceQuota` 執行。
@@ -165,7 +171,7 @@ SANDBOX_POOLS=[{"runtime":"multica-locked","warm":2,"max":15,"daemons":[{"id":"p
    kubectl -n ns-b describe resourcequota sandbox-capacity
    ```
 
-v0.8.0 遇到 Kubernetes 配額拒建時，會暫時跳過該 namespace 30 秒。看到 Pod 已釋出卻尚未補位時，查 quota 使用量、service 事件、Pod 就緒及 daemon 註冊時間。 [v0.8.0 namespace 配額退避](https://github.com/Comet0322/sandbox-service/blob/v0.8.0/internal/engine/pods.go#L92) · [Manager 公司部署與驗證](../deploy/company/README.md)
+v0.9.0 在 control 副本之間協調建立請求，等待刪除中的 Pod 釋位，並在確認名額釋出或到達重試時間時重新嘗試。若尚未補位，依序核對 Kubernetes 配額用量、service 待確認的建立請求、Pod 就緒與 daemon 註冊。預熱中的 Pod 也會占用名額。詳見[配額實測](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/evidence/quota-recovery.md)與[公司部署驗證](../deploy/company/README.md)。
 
 ## 5. 草稿 77d1d9f 的實測紀錄
 

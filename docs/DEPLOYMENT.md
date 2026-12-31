@@ -13,6 +13,12 @@ account belongs to, finds new ones by itself, and needs no workspace list
 See the [v0.6.0 deployment guide (繁體中文)](MIGRATION-v0.6.0.md)
 for multiple runtimes, the Multica runtime menu and namespace resource quotas.
 
+For sandbox-service v0.9.0, follow the [control cutover](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/DEPLOYMENT.md#pod-admission-upgrade)
+before activating the manager. Keep namespace ResourceQuotas in place.
+Drain in-flight creates and use `Recreate` or an equivalent cutover without
+overlapping old and new control workers. Verify the gateway and control
+replicas and test each namespace before admitting traffic.
+
 The manager applies additive migration 00004 for outstanding sandbox
 creates. Existing settings still select one backing. Follow the controlled
 [manager upgrade and rollback](RUNTIME-POOLS.md#migration-and-rollback)
@@ -299,7 +305,7 @@ errors. Prefer the `_FILE` form with a mounted secret.
 | `SANDBOX_SERVICE_INSTANCE` | `sandbox-manager` | Names this manager's sandboxes in their metadata, so managers sharing a client key never take each other's. |
 | `SANDBOX_NAMESPACE` | the kubeconfig context's, else the pod's own | Namespace the pods are created in. |
 | `KUBECONFIG` | none | Kubeconfig to reach Kubernetes with (for now, the operator's own). Unset, the manager uses its in-cluster service account. |
-| `SANDBOX_SERVICE_FENCING` | unset | Set `required` to fence a single backing. Explicit pools always require service v0.8.0 with a fenced client. |
+| `SANDBOX_SERVICE_FENCING` | unset | Set `required` to fence a single backing. Explicit pools require service v0.8.0 or later and a fenced client. Use v0.9.0 for coordinated namespace admission. |
 | `SANDBOX_POOLS` | unset | JSON array of sandbox-service runtimes with warm and maximum counts and daemon registrations. See [Runtime pools](RUNTIME-POOLS.md) for the settings it replaces. |
 | `SANDBOX_RUNTIMES` | `pool` | The runtime kinds registered in every workspace: `pool`, `clean` or `pool,clean` (see [Runtime kinds](#runtime-kinds)). Removing a kind stops heartbeating its runtimes, so they show offline. |
 | `SANDBOX_MAX_CONCURRENT_TASKS_PER_ISSUE` | `1` | Positive integer. Limits simultaneous task leases for one issue in one workspace. Extra tasks wait on that sandbox. |

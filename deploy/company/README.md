@@ -1,10 +1,15 @@
 # What the company applies
 
-The manager and the sandbox gateway for v0.1.0, in one namespace the
+The manager and the sandbox gateway for v0.6.0, in one namespace the
 company chooses (here `multica`, beside Multica), with namespace-scoped
-rights only. The pods come from the company's sandbox service (v0.6.0),
+rights only. The pods come from the company's sandbox service (v0.9.0),
 whose operators add the locked runtime (`sandbox-service/`). Kind deploys
 the same base (below, "What kind proves").
+
+The base keeps a single service runtime. To add a pool, follow the
+[multi-runtime and namespace guide](../../docs/MIGRATION-v0.6.0.md).
+It covers fencing, the service cutover, per-namespace quotas and the
+`SANDBOX_POOLS` environment variable.
 
 ```
 deploy/company/
@@ -77,7 +82,7 @@ has no seal key, no key database to migrate and no `key` subcommand.
      Multica's database (the password on stdin, as the file shows).
    - The key table's administrator runs `sql/llm-keys.sql` against the
      database chosen for it, then adds the members' keys.
-2. **The sandbox service** (its operators, `sandbox-service/`), v0.6.0 as
+2. **The sandbox service** (its operators, `sandbox-service/`), v0.9.0 as
    its `deploy/strict` sets it up (no egress proxy): the runtime
    `multica-locked` in a namespace of its own (`config.yaml`), with a
    `snapshot`, so a held pod is a paused sandbox whose files the service

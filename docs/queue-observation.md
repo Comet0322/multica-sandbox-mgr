@@ -14,8 +14,12 @@ read means no tasks were queued on those IDs. Dispatched rows are not
 counted as queued demand. The scheduler reads up to eight targets in
 parallel with a 100 ms target deadline and a 200 ms batch deadline. It
 refreshes new registrations before selecting work and discards replies
-from superseded workspace and registration revisions. Observations expire
-after one dispatch interval plus the batch deadline.
+from superseded workspace and registration revisions. A queue observation
+is valid for at most one second from the start of the read. A shorter
+dispatch interval plus the batch deadline still applies if it expires
+sooner. A claim round may refresh expired observations once before
+repeating selection. A missing list leaves demand unknown. Registered
+pods can still probe for work on upstream versions without queue reads.
 
 Demand counts toward warm capacity and uses the existing fair order. Before
 retiring a pod for unclaimed demand the manager rereads the recipient queue

@@ -25,7 +25,26 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+## [v0.6.0] - 2027-01-01
+
+### Added
+
+- One deployment can register several Multica daemons through
+  `SANDBOX_POOLS`. Each sandbox-service runtime has its own warm target,
+  live budget, model cache and issue ownership. Workspace quotas span the
+  deployment. Existing single-runtime settings remain supported.
+- Operators can route each runtime to selected namespaces or let one
+  runtime use several. The [deployment guide (繁體中文)](docs/MIGRATION-v0.6.0.md)
+  covers the Multica picker and separate namespace limits of 15 and 5 Pods.
+- The inventory adds per-runtime counts in `pools` and identifies each
+  pod's runtime. The dispatch grid continues to use physical Pod UIDs.
+
 ### Fixed
+
+- Read workspace demand before pod registration when an authorized
+  runtime mapping exists. Expire observations within one second and
+  recheck queued demand before reclaiming a pod. Task claims still
+  require a registered, compatible pod. See [queue observation](docs/queue-observation.md).
 
 - A failed sandbox listing no longer forces a full-pool handback when
   an owner first resumes with spare capacity.
@@ -59,19 +78,6 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Account for replacements between retirement and creation. Preserve
   compatible idle capacity for queued work below its share.
 
-## [v0.6.0] - 2026-12-29
-
-### Added
-
-- One manager can register multiple daemon identities on separate
-  sandbox-service runtimes. Each runtime has its own warm target, live
-  budget, registration source, model cache and issue ownership. Workspace
-  quotas and fair sharing still span the manager. See the
-  [v0.6.0 deployment guide (繁體中文)](docs/MIGRATION-v0.6.0.md)
-  for Multica runtime selection and per-namespace resource limits.
-- The inventory adds per-runtime counts in `pools` and identifies each
-  pod's runtime. The dispatch grid continues to use physical Pod UIDs.
-
 ### Pins, Migration, Compatibility
 
 - Multica v0.11.0, fork `security/v0.11.0` at
@@ -84,7 +90,12 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - Migration 00005 records the sandbox generation at task handoff. A
   replacement leader can resolve skills for that exact handed task while
   the daemon registers again. Earlier rows still require registration.
-- Manager source `26d5466679d7d8510bad4e8743a086087a8f91c4` passed both
+- The release pair uses sandbox-service v0.9.0 at
+  `05deecdf19b5f4d9eb9dcefb3b41f968c47ee826`. The release archive
+  stores the direct and service scenarios under `v0.6.0/template/` and
+  `v0.6.0/remote/`. The `head` file identifies the tested revision.
+  The annotated tag records the final checks and their scope.
+- Earlier manager source `26d5466679d7d8510bad4e8743a086087a8f91c4` passed both
   release suites on Multica v0.11.0. The direct Kubernetes run is in
   `/tmp/pr9rel.5aCeQKkl/template/20261229T052232Z-scenarios/`.
   The fenced single-runtime run used published sandbox-service v0.8.0
@@ -99,14 +110,17 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   service candidate `480ff10` (`/tmp/pair59d1/evidence/b76bb82/`).
   See `/tmp/pair59d1/update.md` for those runs and the legacy client
   checks with sandbox-service v0.6.0 (`05fef15`). Explicit pools require
-  v0.8.0 with lifecycle fencing.
+  v0.8.0 or later with lifecycle fencing.
 
 ### Deploying
 
-- Stop older replicas and settle outstanding service requests before
+- Upgrade the service first. Keep namespace ResourceQuotas in place,
+  drain pending creates and replace the old control replicas without
+  overlap (`Recreate`). Retain service migrations 0008 and 0009 on rollback.
+- Stop older manager replicas and settle outstanding service requests before
   starting v0.6.0 with legacy settings. Existing configurations and
   daemon identities still work. To enable `SANDBOX_POOLS`, configure the
-  service v0.8.0 templates, allowlist and lifecycle scope key first.
+  service templates, allowlist and lifecycle scope key first.
   Wait for all service and gateway replicas, then switch all managers together.
   Drain added runtimes before rollback. See [Runtime pools](docs/RUNTIME-POOLS.md).
 

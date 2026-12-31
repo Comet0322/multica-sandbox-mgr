@@ -1,6 +1,6 @@
 # One runtime across two workload namespaces
 
-This opt-in example uses one Manager database and one sandbox-service v0.8.0 runtime. The two namespaces split a budget of 20 live pods. They do not give a workspace a dedicated pool. Keep the controllers, database, proxy and unrelated pods outside both namespaces. Use dedicated namespaces and do not grant other clients access to the runtime.
+This opt-in example uses one Manager database and one sandbox-service v0.9.0 runtime. The two namespaces split a budget of 20 live pods. They do not give a workspace a dedicated pool. Keep the controllers, database, proxy and unrelated pods outside both namespaces. Use dedicated namespaces and do not grant other clients access to the runtime.
 
 ## Placement and admission
 
@@ -18,7 +18,7 @@ for ns in ns-a ns-b; do
 done
 ```
 
-Set `SERVICE_ROOT` to the v0.8.0 checkout, `SERVICE_INSTANCE` to the service's instance name, `SERVICE_NAMESPACE` to its control namespace and `EGRESS_FILE` to the absolute path of the locked runtime's policy. Merge these fields into the service configuration, keeping its template, snapshot and client credentials. Raise `runtimes_version` above the version in Postgres and verify the active set on every replica.
+Set `SERVICE_ROOT` to the v0.9.0 checkout, `SERVICE_INSTANCE` to the service's instance name, `SERVICE_NAMESPACE` to its control namespace and `EGRESS_FILE` to the absolute path of the locked runtime's policy. Merge these fields into the service configuration, keeping its template, snapshot and client credentials. Raise `runtimes_version` above the version in Postgres and verify the active set on every replica.
 
 ```yaml
 namespaces:
@@ -36,7 +36,18 @@ runtimes:
     max: 20
 ```
 
-The service tries the runtime's namespace list in order. It skips unhealthy or full targets and counts its live pods across runtimes against each namespace soft cap. A quota rejection can send the same create to the next namespace. In v0.8.0 the replica that sees a quota refusal or HTTP 429 marks that namespace full for 30 seconds (`internal/engine/pods.go`, `setFull`). It can therefore skip a namespace after space opens. The service excludes deleting rows from placement. Kubernetes admission can still reject a replacement until the old pod stops counting. The `pods` ResourceQuota limits nonterminal pods, including Pending pods. Succeeded and Failed objects may remain visible. Use `count/pods` as well only if terminal objects must also fit and their cleanup is assured.
+Keep Kubernetes ResourceQuota active in each namespace. The service
+tries namespaces in order, skipping unhealthy or full targets. It
+coordinates reservations across control replicas and counts terminating
+pods against placement limits. A refusal can send the create to the
+next eligible namespace. After a refusal the service checks for released
+capacity and allows a bounded retry. An uncertain create can hold a slot
+until the service reconciles it. Follow the [control cutover](https://github.com/Comet0322/sandbox-service/blob/v0.9.0/docs/DEPLOYMENT.md#pod-admission-upgrade)
+when upgrading.
+
+The `pods` ResourceQuota limits nonterminal pods, including Pending pods.
+Succeeded and Failed objects may remain visible. Use `count/pods` as
+well only if terminal objects must also fit and their cleanup is assured.
 
 ## Manager
 
