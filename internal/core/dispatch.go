@@ -186,7 +186,7 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	}
 	c.mu.Lock()
 	if observes {
-		c.expireQueuesLocked(source)
+		c.expireQueuesLocked(source, time.Now())
 	}
 	c.healHeldLocked()
 	c.tickLocked()
@@ -197,7 +197,7 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	}
 	for runtime, kinds := range groups {
 		if observes {
-			c.expireQueuesLocked(source)
+			c.expireQueuesLocked(source, time.Now())
 		}
 		c.pool.Want(runtime, c.policy.Wanted(c.servedLocked(claimable), kinds))
 	}
@@ -343,14 +343,14 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
 		if observes {
-			expired := c.expireQueuesLocked(source)
+			decisionAt := time.Now()
+			expired := c.expireQueuesLocked(source, decisionAt)
 			if len(expired) != 0 && !refreshedExpired {
 				refreshedExpired = true
 				c.mu.Unlock()
 				c.readQueues(ctx, source, expired)
 				continue
 			}
-			decisionAt := time.Now()
 			req.Registered = func(tg policy.Target) bool {
 				read := c.queueReads[tg]
 				return c.queueFresh(read, decisionAt) &&

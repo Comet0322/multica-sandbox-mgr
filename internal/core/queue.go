@@ -121,8 +121,7 @@ func (c *Core) queueFresh(read queueRead, now time.Time) bool {
 	return read.ok && age >= 0 && age <= min(queueMaxAge, c.cfg.DispatchInterval+queueReadWindow)
 }
 
-func (c *Core) expireQueuesLocked(source queueSource) []policy.Target {
-	now := time.Now()
+func (c *Core) expireQueuesLocked(source queueSource, now time.Time) []policy.Target {
 	var expired []policy.Target
 	for tg, read := range c.queueReads {
 		version := source.QueueVersion(tg.Tenant, tg.Kind)
