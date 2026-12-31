@@ -1360,7 +1360,29 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 	for id := range remote {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	// Choose one key per owner, independent of its comparison partner.
+	// Older records have only an approximate order (claim or pause).
+	priority := func(id string) time.Time {
+		h := want[PodID(id)]
+		state := remote[id].Status.State
+		if h.Paused || (state != remotePaused && state != remotePausing) {
+			return time.Time{}
+		}
+		if !h.ResumeAt.IsZero() {
+			return h.ResumeAt
+		}
+		if !h.ClaimedAt.IsZero() {
+			return h.ClaimedAt
+		}
+		return remote[id].Status.LastTransitionAt
+	}
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := priority(ids[i]), priority(ids[j])
+		if a.Equal(b) {
+			return ids[i] < ids[j]
+		}
+		return a.Before(b)
+	})
 	var drop []PodID
 	unlock := r.lock()
 	now := r.cfg.Now()

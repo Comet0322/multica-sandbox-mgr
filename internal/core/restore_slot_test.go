@@ -75,3 +75,18 @@ func TestNoReservationOnCancelledClaim(t *testing.T) {
 		t.Fatalf("restore needs the original slot, got %v", backs)
 	}
 }
+
+func TestAdoptGetsPlacementAndClaimTimes(t *testing.T) {
+	r, _ := prepareReservedRestore(t)
+	r.dispatch()
+	r.flush()
+	since := r.store.pod("held").Since
+	claimed := r.store.task("a3").ClaimedAt
+	r.restart()
+	for _, h := range r.pool.adopted {
+		if h.ID == "held" && !since.IsZero() && h.ResumeAt.Equal(since) && h.ClaimedAt.Equal(claimed) {
+			return
+		}
+	}
+	t.Fatalf("missing placement %v, claim %v in %v", since, claimed, r.pool.adopted)
+}

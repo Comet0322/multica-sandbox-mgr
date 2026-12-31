@@ -37,7 +37,7 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
   No additional manager migration or deployment change is required.
 - In fenced pools, keep a warm pod available when a held issue owner can
   reserve a pending pause on the same backing. Reconcile pending resumes
-  before reporting capacity after takeover.
+  in placement order before reporting capacity after takeover.
 
 ## [v0.6.0] - 2026-12-29
 

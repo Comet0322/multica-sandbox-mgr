@@ -199,8 +199,7 @@ type podState struct {
 	key    string
 	tasks  []*taskState
 	claim  *claimInFlight
-	// since is when the pod was held, lingering or idle; until is when its
-	// hold or linger ends.
+	// since and until have the phase-specific meanings in PodInfo.
 	since, until time.Time
 }
 
@@ -236,6 +235,8 @@ type Policy struct {
 	// lastTarget is the target claimed for last; targets claimed for
 	// without a queued task take turns after it.
 	lastTarget Target
+	// lastResume orders held-to-running placements at Postgres precision.
+	lastResume time.Time
 	// livePods is the number of pods that run, as the latest claim request
 	// said, kept up to date with the pauses, resumes and deletions decided
 	// since.
@@ -352,6 +353,9 @@ func (p *Policy) PodRestored(pod string, info PodInfo) []Decision {
 		tenant: info.Tenant, kind: info.Kind, key: info.Key, since: info.Since, until: info.Until}
 	p.pods[pod] = pd
 	if info.Phase == PhaseRunning {
+		if info.Since.After(p.lastResume) {
+			p.lastResume = info.Since
+		}
 		ts := &taskState{Task: Task{ID: info.Task, Tenant: info.Tenant, Kind: info.Kind, Key: info.Key}, started: info.Started, pod: pd}
 		pd.tasks = append(pd.tasks, ts)
 		p.tasks[ts.ID] = ts
@@ -531,8 +535,9 @@ type PodInfo struct {
 	Started bool
 	// Claimed is set while a claim in flight was made against the pod.
 	Claimed bool
-	// Since is when a held or lingering pod was so or an idle pod became
-	// idle; Until is when a hold or linger ends.
+	// Since dates entry into held, lingering or idle. For a running pod
+	// resumed from held it orders resume placements only. Until is when
+	// a hold or linger ends.
 	Since, Until time.Time
 }
 
@@ -745,7 +750,18 @@ func (p *Policy) put(pd, giveWay *podState, ts *taskState) []Decision {
 	}
 	paused := pd.phase.Paused()
 	pd.tasks = append(pd.tasks, ts)
-	pd.phase, pd.since, pd.until = PhaseRunning, time.Time{}, time.Time{}
+	// A claim may wait for a pod. Record placement order here and keep
+	// it across siblings. Never use this logical time for a timeout.
+	if paused {
+		now := p.cfg.Now().UTC().Truncate(time.Microsecond)
+		if !now.After(p.lastResume) {
+			now = p.lastResume.Add(time.Microsecond)
+		}
+		p.lastResume, pd.since = now, now
+	} else if pd.phase != PhaseRunning {
+		pd.since = time.Time{}
+	}
+	pd.phase, pd.until = PhaseRunning, time.Time{}
 	pd.tenant, pd.key = ts.Tenant, ts.Key
 	if !p.clean(pd.kind) {
 		pd.kind = ts.Kind

@@ -254,7 +254,8 @@ func (p *Pool) Tenants(pod string) []string {
 func (p *Pool) Adopt(ctx context.Context, pods []core.HeldPod) error {
 	ids := make([]sandbox.Held, 0, len(pods))
 	for _, pd := range pods {
-		ids = append(ids, sandbox.Held{Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
+		ids = append(ids, sandbox.Held{ResumeAt: pd.ResumeAt, ClaimedAt: pd.ClaimedAt,
+			Runtime: pd.Runtime, ID: sandbox.PodID(pd.ID), Paused: pd.Paused})
 	}
 	return p.svc.Adopt(ctx, ids)
 }

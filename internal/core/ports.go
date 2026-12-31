@@ -257,8 +257,12 @@ type Pool interface {
 // HeldPod is a pod a previous run held, as the core asks the Pool to adopt
 // it.
 type HeldPod struct {
-	Runtime string
-	ID      string
+	// ResumeAt orders pending resumes. ClaimedAt is the earliest
+	// outstanding claim, a fallback for records without placement order.
+	ResumeAt  time.Time
+	ClaimedAt time.Time
+	Runtime   string
+	ID        string
 	// Tenant is the tenant the pod serves, empty while it is warm.
 	Tenant string
 	// Paused says the pod is held for a key, so paused.

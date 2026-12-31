@@ -116,9 +116,13 @@ func (s PodState) Holds() bool {
 
 // Held is a pod a previous run held, with whether it wanted it paused.
 type Held struct {
-	Runtime string
-	ID      PodID
-	Paused  bool
+	// ResumeAt orders pending resumes. ClaimedAt is the earliest
+	// outstanding claim, a fallback for records without placement order.
+	ResumeAt  time.Time
+	ClaimedAt time.Time
+	Runtime   string
+	ID        PodID
+	Paused    bool
 }
 
 // DefaultLostRetention is how long a lost pod stays listed before it is pruned.

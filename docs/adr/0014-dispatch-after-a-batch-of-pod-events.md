@@ -63,3 +63,23 @@ cannot take the same slot. A new
 leader reconstructs outstanding reservations from the desired states and
 the service listing before reporting live capacity. If a pause fails,
 the retiring pod still counts until its deletion is confirmed.
+
+### Ordering on takeover
+
+A task can wait between claim and placement. For a running pod returning
+from a hold, the manager saves its resume placement order in the existing
+nullable `pods.since` column. It advances by at least one microsecond,
+including across a clock rollback or a leader change. Sibling placements
+keep the first value. This is a logical ordering key only. Idle eviction,
+the inventory's idle age and hold or linger deadlines use the new phase's
+own times. Task age and claim time are independent.
+
+The next leader orders outstanding owners on the same backing by this
+key. A legacy row uses its oldest outstanding claim, then the service
+transition time if no claim time is available. Each owner uses one key
+throughout the sort, with ties broken by pod ID. Old records cannot
+reveal the original placement order. No schema change or backfill is
+required. The exact donor pair is local to a leader. Takeover reconstructs
+the required number of pairs from current capacity, giving earlier
+placements first access to released slots. It cannot identify which of
+several concurrent donors originally backed a particular owner.
