@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Run with bash absence_test.sh. No cluster, network or credentials required.
+set -euo pipefail
+# shellcheck source=absence.sh
+. "$(dirname "$0")/absence.sh"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+marker='sample.*[literal]\path'
+resume='"msg":"paused pod resumed for its task"'
+
+producer() {
+	case "$1" in
+		clean) printf '%s\n' "other" ;;
+		empty) return 0 ;;
+		failed) return 7 ;;
+		failed-after-match) printf '%s\n' "$hit"; return 7 ;;
+		match) printf '%s' "$hit" ;;
+		large)
+			printf '%s\n' "$hit"
+			awk 'BEGIN {for (i=0;i<200000;i++) print "other",i}'
+			;;
+	esac
+}
+
+for mode in resume line contains; do
+	case "$mode" in
+		resume) hit="$resume $marker" ;;
+		line) hit=$marker ;;
+		contains) hit="before $marker after" ;;
+	esac
+	for sample in clean empty failed failed-after-match match large; do
+		set +e
+		producer "$sample" | require_absent "$marker" "$mode" >"$tmp/out" 2>&1
+		codes=("$?" "${PIPESTATUS[@]}")
+		set -e
+		case "$sample" in
+			clean) expected='0 0 0' ;;
+			empty) if [[ $mode == line ]]; then expected='0 0 0'; else expected='1 0 1'; fi ;;
+			failed) if [[ $mode == line ]]; then expected='7 7 0'; else expected='1 7 1'; fi ;;
+			failed-after-match) expected='1 7 1' ;;
+			*) expected='1 0 1' ;;
+		esac
+		[[ ${codes[*]} == "$expected" && ! -s "$tmp/out" ]] || {
+			echo "failed $mode $sample: ${codes[*]}" >&2
+			exit 1
+		}
+	done
+done
+if require_absent $'a\nb' <<<"clean"; then exit 1; fi
+require_absent "001" line <<<"1"
+require_absent "$marker" line <<<"prefix$marker"
+require_absent "$marker" resume <<<"$marker"
+require_absent "$marker" resume <<<"$resume other"
+if require_absent "$marker" <"$tmp" 2>/dev/null; then exit 1; fi
+if (absence_failed "privacy") >"$tmp/out" 2>&1; then exit 1; fi
+[[ $(cat "$tmp/out") == 'FAIL: forbidden match or incomplete input in privacy' ]]
+echo "PASS: absence checks drain matches, reject source errors and keep diagnostics private"
+
+# Exercise the actual readers with a fake kubectl and no cluster state.
+state=$tmp
+GATEWAY=fixture
+sed -n '/^delete_gateway_replica() {/,/^}/p; /^gateway_logs() (/,/^)/p' "$(dirname "$0")/lib.sh" >"$tmp/readers"
+# shellcheck disable=SC1091
+. "$tmp/readers"
+lk() {
+	case "$1" in
+		get) echo replica ;;
+		delete) return 0 ;;
+		logs) if [[ $2 == -f ]]; then echo archive; return 7; fi
+			cat "$state/live"; return "$rc" ;;
+	esac
+}
+delete_gateway_replica sample
+if wait "$gw_reader"; then exit 1; fi
+[[ $gw_deleted == replica ]]
+rc=0
+: >"$state/live"
+if gateway_logs sample | require_absent "$marker"; then exit 1; fi
+echo current >"$state/live"
+gateway_logs sample | require_absent "$marker"
+rc=7
+if gateway_logs sample | require_absent "$marker"; then exit 1; fi
+rc=0
+: >"$state/gateway-deleted-replica.log"
+if gateway_logs sample | require_absent "$marker"; then exit 1; fi
+echo "PASS: deleted reader status, empty archive, empty and failing live stream"

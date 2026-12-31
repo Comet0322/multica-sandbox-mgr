@@ -26,6 +26,8 @@ set -euo pipefail
 export E2E_SANDBOX_SERVICE_RUNTIME=${E2E_SANDBOX_SERVICE_RUNTIME:-multica-locked}
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=absence.sh
+. "$(dirname "$0")/absence.sh"
 [ -n "$remote" ] || { echo "locked runs only against the sandbox service: set E2E_SANDBOX_SERVICE_URL (README.md)" >&2; exit 2; }
 
 locked_state=${E2E_LOCKED_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/sandbox-dev-locked}
@@ -222,7 +224,7 @@ for _ in $(seq 150); do
 	sleep 2
 done
 sleep 5
-gw_deleted=$(delete_gateway_replica "$start")
+delete_gateway_replica "$start"
 gw_deleted_at=$(date -u +%FT%T.%NZ)
 # The object store, from a running pod of the locked runtime while the tasks
 # run: the service moves every snapshot byte, so the namespace's
@@ -264,11 +266,13 @@ wait_for "pipeline $main_pipeline on main to finish" 180 pipeline_done "$main_pi
 # The gateway runs two replicas and kubectl prints their logs one pod after
 # the other, so one session's lines are put back in time order (fractions
 # padded: RFC 3339 drops trailing zeros).
+wait "$gw_reader" || absence_failed "deleted gateway log reader"
+[ -s "$state/gateway-deleted-$gw_deleted.log" ] || absence_failed "deleted gateway log"
 gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' |
-	jq -c -s 'sort_by(.time | capture("^(?<s>[^.Z]*)(\\.(?<f>[0-9]+))?") | [.s, ((.f // "") + "000000000")[:9]])[]' >"$state/gateway-audit.jsonl" || true
+	jq -c -s 'sort_by(.time | capture("^(?<s>[^.Z]*)(\\.(?<f>[0-9]+))?") | [.s, ((.f // "") + "000000000")[:9]])[]' >"$state/gateway-audit.jsonl" || absence_failed "gateway audit"
 # Requests only, one line each: `http <-- 200, user: null(10.244.1.9), req:
 # 'GET /is-number', bytes: 0/4083`; not the mirror's startup lines.
-lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || true
+lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || absence_failed "mirror log"
 # mirror_calls METHOD PATH [STATUS]: how many requests for exactly that path
 # the mirror logged (STATUS is an extended regular expression).
 mirror_calls() { grep -cE "^http <-- ${3:-[0-9]+}, user: [^,]*, req: '$1 $2'" "$state/mirror-access.log" || true; }
@@ -321,7 +325,7 @@ probe=sandbox-publish-probe-$ip
 case "$cp" in *"publish refused ("*) ;; *) fail "npm publish to the mirror was not refused: $cp" ;; esac
 [ "$(mirror_calls PUT "/$probe" '40[13]')" -ge 1 ] || fail "the mirror's log has no refused PUT /$probe"
 ! grep -qE "^http <-- 2[0-9][0-9], user: [^,]*, req: 'PUT " "$state/mirror-access.log" || fail "the mirror answered a PUT with a 2xx: $(grep -E "req: 'PUT " "$state/mirror-access.log")"
-! lk exec deploy/package-mirror -- ls /verdaccio/storage/data | grep -qx "$probe" || fail "the mirror stored the package $probe"
+lk exec deploy/package-mirror -- ls /verdaccio/storage/data | require_absent "$probe" line || absence_failed "mirror storage"
 pass "locked publish: the agent's npm publish of $probe to the mirror was refused ($(grep -o 'publish refused ([^|]*' <<<"$cp" | sed 's/ $//' | cut -c1-200)); the mirror's log: $(grep -E "req: 'PUT /$probe'" "$state/mirror-access.log" | head -n1 | sed -E 's/^(http <-- [0-9]+), user: [^,]*, req: ([^,]*), error: (.*)$/\1 \2: \3/' | cut -c1-200); it stored no such package"
 
 case "$cp" in *'llm ok ("hello from the mock model behind LiteLLM")'*) ;; *) fail "the LLM call through the gateway did not work: $cp" ;; esac
@@ -525,12 +529,10 @@ last_comment "$ih" | grep -q 'branch locked-hold found' || fail "the resumed tas
 pass "locked hold: task $th1 wrote an unpushed commit in the workspaces of $ph; the hold paused it (Paused in the service, generation $hgen1); the key's next task $th2 was resumed on $ph (generation $hgen2) and found it ($(last_comment "$ih" | grep -o 'branch locked-hold found at [0-9a-f]*'))"
 
 stop_manager
-leaks=""
-for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-*; do
-	grep -qF "$vkey" "$f" && leaks="$leaks $f"
+for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-{in-project,no-project,reporter,no-access}; do
+	require_absent "$vkey" <"$f" || absence_failed "locked privacy files"
 done
-gateway_logs "$start" | grep -qF "$vkey" && leaks="$leaks gateway-log"
-[ -z "$leaks" ] || fail "the member's virtual key appears in:$leaks"
+gateway_logs "$start" | require_absent "$vkey" || absence_failed "gateway logs"
 pass "locked privacy: the member's virtual key is in none of the manager's logs, the gateway's log and audit, the mirror's log or the comments"
 
 step "locked passed"

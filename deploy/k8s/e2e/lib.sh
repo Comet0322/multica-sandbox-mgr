@@ -420,22 +420,30 @@ member_key() {
 }
 # delete_gateway_replica SINCE: delete one gateway pod (its default grace)
 # and keep its log since SINCE, until it ends, in
-# $state/gateway-deleted-<pod>.log; print the pod's name.
+# $state/gateway-deleted-<pod>.log; remember its name and log reader in the caller.
 delete_gateway_replica() {
 	local pod
 	pod=$(lk get pods -l "$GATEWAY" --field-selector=status.phase=Running -o jsonpath='{.items[0].metadata.name}')
 	[ -n "$pod" ] || fail "no gateway replica runs"
-	lk logs -f "$pod" --since-time="$1" >"$state/gateway-deleted-$pod.log" 2>&1 &
+	lk logs -f "$pod" --request-timeout=120s --since-time="$1" >"$state/gateway-deleted-$pod.log" 2>/dev/null &
+	gw_reader=$!
 	sleep 1
 	lk delete pod "$pod" --wait=false >/dev/null
-	echo "$pod"
+	gw_deleted=$pod
 }
 # gateway_logs SINCE: the log of every gateway replica since SINCE, the
 # replicas deleted during the run included.
-gateway_logs() {
-	cat "$state"/gateway-deleted-*.log 2>/dev/null || true
-	lk logs -l "$GATEWAY" --since-time="$1" --tail=-1 --max-log-requests=10
-}
+gateway_logs() (
+	[ -d "$state" ] && [ -r "$state" ] && [ -x "$state" ] || return 1
+	set -o pipefail
+	shopt -s nullglob
+	local f
+	for f in "$state"/gateway-deleted-*.log; do
+		[ -s "$f" ] && cat "$f" || return 1
+	done
+	lk logs -l "$GATEWAY" --since-time="$1" --tail=-1 --max-log-requests=10 |
+		awk '/[^[:space:]]/ { seen = 1 } {print} END {if (!seen) exit 1}'
+)
 
 # --- teardown ----------------------------------------------------------------
 
