@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"sandbox-manager/internal/sandbox/sandboxtest"
 )
@@ -38,7 +39,8 @@ func TestReturningDonorUsesOneHandback(t *testing.T) {
 // The owner already has a reservation on the donor. A follow-up for
 // that donor can wait on a handback, even if neither release has landed.
 func TestReturningDonorWaitsBehindItsBeneficiary(t *testing.T) {
-	for _, takeover := range []bool{false, true} {
+	for _, mode := range []string{"original", "beforeReturn", "afterReturn", "legacyClaim"} {
+		takeover := mode == "beforeReturn"
 		for _, deleteFirst := range []bool{false, true} {
 			r, f, owner, donor, spare, resumes := restoreWithDelete(t, takeover, true)
 			f.Hold(true, false)
@@ -48,6 +50,22 @@ func TestReturningDonorWaitsBehindItsBeneficiary(t *testing.T) {
 			}
 			if err := r.Resume(t.Context(), donor); err != nil {
 				t.Fatal(err)
+			}
+			if mode == "afterReturn" || mode == "legacyClaim" {
+				next, err := NewRemote(r.cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				early := time.Unix(50, 0)
+				late := early.Add(time.Microsecond)
+				held := []Held{{ID: donor, ResumeAt: late, ClaimedAt: early}, {ID: owner, ResumeAt: early, ClaimedAt: late}}
+				if mode == "legacyClaim" {
+					held = []Held{{ID: donor, ClaimedAt: late}, {ID: owner, ClaimedAt: early}}
+				}
+				if err := next.Adopt(t.Context(), held); err != nil {
+					t.Fatal(err)
+				}
+				r = next
 			}
 			for range 3 {
 				r.tick(t.Context())
@@ -68,7 +86,7 @@ func TestReturningDonorWaitsBehindItsBeneficiary(t *testing.T) {
 					}
 				}
 				if resumes.Load() != int32(stage) || stateOf(t, r, owner) != PodHeld || (stateOf(t, r, donor) == PodHeld) != (stage == 2) {
-					t.Fatalf("takeover %v deleteFirst %v stage %d got %d resumes", takeover, deleteFirst, stage, resumes.Load())
+					t.Fatalf("mode %s deleteFirst %v stage %d got %d resumes", mode, deleteFirst, stage, resumes.Load())
 				}
 			}
 		}

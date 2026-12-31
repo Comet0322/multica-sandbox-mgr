@@ -1469,13 +1469,18 @@ func (r *RemoteService) adopt(ctx context.Context, held []Held, remote map[strin
 	}
 	for i := len(ids) - 1; i >= 0 && over > 0; i-- {
 		pd := r.pods[PodID(ids[i])]
-		if pd == nil || pd.state != PodResuming || remote[ids[i]].Status.State != remotePaused {
+		// A returning donor may still be pausing when leadership changes.
+		// Assign the pending release to the later unsent placement even
+		// then. Otherwise the first owner waits for the deletion while
+		// the donor can take the first confirmed slot.
+		if pd == nil || pd.state != PodResuming || !pd.askedAt.IsZero() {
 			continue
 		}
 		pd.after = r.pausingFreeLocked()
 		if pd.after == "" {
 			break
 		}
+		pd.stillPausing = remote[ids[i]].Status.State != remotePaused
 		over--
 	}
 	unlock()
