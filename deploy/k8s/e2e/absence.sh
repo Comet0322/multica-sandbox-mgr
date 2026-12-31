@@ -18,3 +18,19 @@ absence_failed() {
 	echo "FAIL: forbidden match or incomplete input in $1" >&2
 	exit 1
 }
+
+# Static expressions on required, already captured logs. grep returns 1
+# only for a successful read without a match.
+no_log_match() {
+	[ -s "$2" ] || return 1
+	grep -E -- "$1" "$2" >/dev/null && return 1
+	[ "$?" -eq 1 ]
+}
+
+# A failed connection, an authorization error and a missing branch have
+# different meanings. Never print the API response or its request headers.
+branch_absent() {
+	local status
+	status=$(curl -sS -o /dev/null -w '%{http_code}' -H @"$gitlab_state/seed-header" "$gitlab_api$1") || return 1
+	[ "$status" = 404 ]
+}

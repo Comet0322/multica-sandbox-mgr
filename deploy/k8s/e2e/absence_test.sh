@@ -109,3 +109,20 @@ rc=0
 : >"$state/live"
 if pod_logs ns pod >/dev/null; then exit 1; fi
 echo "PASS: reject unready, empty or failed pod sources"
+
+gitlab_state=$tmp gitlab_api=fixture
+curl() { printf '%s' "$http_status"; return "$rc"; }
+http_status=404
+branch_absent /test
+rc=7
+if branch_absent /test; then exit 1; fi
+rc=0
+for http_status in 200 403 500; do
+	if branch_absent /test; then exit 1; fi
+done
+if no_log_match 'bad' "$tmp/missing" || no_log_match 'bad' "$state/live"; then exit 1; fi
+echo clean >"$state/live"
+no_log_match 'bad' "$state/live"
+echo bad >>"$state/live"
+if no_log_match 'bad' "$state/live"; then exit 1; fi
+echo "PASS: require explicit branch absence and reject failed or empty log checks"
