@@ -194,8 +194,11 @@ type ClaimRequest struct {
 	// ReservedDeletions names accepted restore owners absent from LivePods
 	// because the deletion providing their slot is still being confirmed.
 	ReservedDeletions []string
-	Capacity          map[string]Capacity
-	Exhausted         map[string]bool
+	// IdleOnly permits one follow-up on a known queue after an idle
+	// placement. Never acquire, reclaim, probe, or bypass a higher turn.
+	IdleOnly  bool
+	Capacity  map[string]Capacity
+	Exhausted map[string]bool
 	// Tenants are the tenants that may be claimed from, in rotation order
 	// for claims no queued task orders.
 	Tenants []string
@@ -229,6 +232,9 @@ type ClaimRequest struct {
 func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	p.capacity = req.Capacity
 	p.livePods = req.LivePods
+	if req.IdleOnly && (len(p.waiting) != 0 || len(req.Kinds) != 1) {
+		return nil
+	}
 	p.trimStarting()
 	ds := p.placeWaiting()
 	// A replacement that cannot take another tenant's reserved capacity
@@ -266,6 +272,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		}
 		if pd == nil && take && !p.clean(tg.Kind) {
 			pd = p.idlePod(tg.Tenant, tg.Kind, nil)
+		}
+		if req.IdleOnly && (pd == nil || pd.phase != PhaseIdle || p.pendingOwner(tg) != nil ||
+			p.probing(tg) || len(p.unclaimed(tg)) == 0) {
+			return nil
 		}
 		if replacing[runtime] {
 			// Waiting tasks already had first choice in placeWaiting.
@@ -323,6 +333,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			continue
 		}
 		if !p.ready(pd, tg.Tenant, tg.Kind) {
+			if req.IdleOnly {
+				return nil
+			}
 			continue
 		}
 		p.nextClaim++
@@ -684,6 +697,12 @@ func (p *Policy) probing(tg Target) bool {
 		}
 	}
 	return len(l.queued) <= inFlight
+}
+
+// ExpectedIdle reports a known pending task returned on its own idle pod.
+func (p *Policy) ExpectedIdle(id ClaimID, task string) bool {
+	r := p.inFlight[id]
+	return r != nil && r.hint != nil && r.hint.ID == task && r.pod.phase == PhaseIdle
 }
 
 // ClaimReturned records a claim's outcome: the task it returned, nil when it

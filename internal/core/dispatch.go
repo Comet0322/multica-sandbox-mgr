@@ -162,8 +162,8 @@ func (c *Core) dropClaimedLocked(taskID, reason string) {
 // DispatchOnce is the dispatch tick, where tasks are claimed, as they are in
 // Run's claim round after a task ended. It reads the pending lists, forgets
 // held pods the pool no longer lends, wakes pods that hold a placed task, and
-// claims at most one task against a held pod to claim against, acquiring one
-// when the policy asks; the pod the task is placed on is woken to pick it up.
+// claims a task, acquiring a pod when needed. A successful idle placement
+// permits one further idle claim in fresh fair order.
 func (c *Core) DispatchOnce(ctx context.Context) {
 	defer c.timeTick.since(time.Now())
 	c.readPending(ctx)
@@ -190,7 +190,7 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	for _, id := range holding {
 		c.pool.Wake(id)
 	}
-	c.claimBatch(ctx, 1)
+	c.claimRound(ctx, time.Now().Add(registrationWindow), true)
 }
 
 // servedLocked lists the tenants of ids the core serves. Callers hold c.mu.
@@ -229,13 +229,15 @@ func (c *Core) readPending(ctx context.Context) {
 	}
 }
 
+const registrationWindow = 15 * time.Millisecond
+
 // Drain a bounded batch serially. A placement or reclamation also
 // consumes a notification even when it issues no upstream claim.
 // Recheck capacity, store health and fair order before the next claim.
 func (c *Core) claimBatch(ctx context.Context, n int) {
-	deadline := time.Now().Add(15 * time.Millisecond)
+	deadline := time.Now().Add(registrationWindow)
 	for range n {
-		if !c.claimRound(ctx, deadline) {
+		if !c.claimRound(ctx, deadline, false) {
 			return
 		}
 	}
@@ -263,12 +265,14 @@ func (c *Core) canDispatch(ctx context.Context) bool {
 // claimRound asks the policy for a held pod to claim against and claims from
 // the tenant it picks, trying the next tenant when a claim returns nothing,
 // until a claim returns a task or the policy grants no more claims.
+// Only a periodic tick can try an additional idle placement.
 // When the policy asks for a pod, one is acquired from the pool; once the
 // pool has none, the policy may pick a pod in hold instead. Every claim is
 // made against a held pod, so every claimed task has somewhere to run. A
 // record that cannot be written stops every claim: a claimed task must be
 // in the record before a pod gets it.
-func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
+func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bool {
+	idleOnly := false
 	var tried []policy.Target
 	exhausted := map[string]bool{}
 	missedAt := map[string]int{}
@@ -298,7 +302,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
 		}
 		order := c.servedLocked(claimable)
 		req := policy.ClaimRequest{
-			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
+			IdleOnly: idleOnly, Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
 		ds := c.policy.RequestClaim(req)
@@ -334,23 +338,37 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
 			c.mu.Lock()
 			c.applyLocked(c.policy.ClaimReturned(claim.ID, nil, true))
 			c.mu.Unlock()
+			if idleOnly {
+				return true
+			}
 			continue
 		}
 		if task == nil {
 			c.mu.Lock()
 			c.applyLocked(c.policy.ClaimReturned(claim.ID, nil, false))
 			c.mu.Unlock()
+			if idleOnly {
+				return true
+			}
 			continue
 		}
-		c.placeClaimed(ctx, *claim, task)
-		return true
+		placedIdle := c.placeClaimed(ctx, *claim, task)
+		if !tick || idleOnly || !placedIdle || len(tried) != 1 {
+			return true
+		}
+		// A tick may expose a second ready idle placement without a
+		// corresponding pod event. Spend at most one extra attempt, only
+		// after the first request returned exactly the expected task.
+		idleOnly = true
+		tried = nil
 	}
 }
 
 // placeClaimed records a claimed task and hands it to the policy, which
 // places it, or fails the task when it cannot run here. The record is
-// written before the task's pod is handed it (see Next).
-func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task) {
+// written before the task's pod is handed it (see Next). It reports
+// whether the expected task was placed on its original idle pod.
+func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task) bool {
 	now := c.now()
 	if !strings.EqualFold(task.Tenant, claim.Tenant) {
 		why := "the managed runtime does not serve this task's workspace"
@@ -362,7 +380,7 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 		c.mu.Unlock()
 		c.auditDenied(claim.Tenant, task, why)
 		c.settle(ctx)
-		return
+		return false
 	}
 	task.Tenant, task.Kind = claim.Tenant, claim.Kind
 	c.mu.Lock()
@@ -384,8 +402,9 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 		c.mu.Unlock()
 		c.log.Warn("claimed a task the core holds already", "task_id", task.ID, "workspace_id", task.Tenant, "state", state)
 		c.settle(ctx)
-		return
+		return false
 	}
+	known := c.policy.ExpectedIdle(claim.ID, task.ID)
 	t := &TaskRow{Task: *task, State: TaskPlaced, ClaimedAt: now}
 	c.claimed[task.ID] = t
 	c.saveTaskLocked(t)
@@ -397,8 +416,10 @@ func (c *Core) placeClaimed(ctx context.Context, claim policy.Claim, task *Task)
 		c.readyLocked(claim.Pod)
 		return true
 	}))
+	usedIdle := known && t.PodID == claim.Pod
 	c.mu.Unlock()
 	c.settle(ctx)
+	return usedIdle
 }
 
 // Next hands the polling pod the task placed on it, nil when none is. The pod
