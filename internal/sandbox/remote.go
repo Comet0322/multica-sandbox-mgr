@@ -1317,7 +1317,9 @@ func (r *RemoteService) donorLiveLocked(pd *remotePod) bool {
 		return false
 	}
 	q := r.pods[pd.after]
-	return r.deleting[pd.after] || q != nil && q.state != PodPaused && q.state != PodLost
+	// Once the donor has paused, a later resume of its own needs
+	// a separate slot. Its new reservation cannot delay this one.
+	return r.deleting[pd.after] || q != nil && q.state == PodPausing
 }
 
 // MarkTask writes the task the sandbox runs into its metadata.

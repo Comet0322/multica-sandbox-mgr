@@ -141,7 +141,7 @@ func restoreBeforePause(t *testing.T, takeover bool) (*RemoteService, *sandboxte
 			}
 			req.URL.Path = strings.Replace(req.URL.Path, "/fenced", "", 1)
 			if strings.HasSuffix(req.URL.Path, "/resume") {
-				sb, _ := f.Get(string(owner))
+				sb, _ := f.Get(strings.Split(req.URL.Path, "/")[3])
 				if req.Header.Get("X-Sandbox-Revision") != strconv.Itoa(sb.Revision) || runningSandboxes(f) >= 3 || sb.State != sandboxtest.Paused {
 					t.Error("unsafe resume")
 				}
@@ -261,5 +261,80 @@ func TestTwoReservationsUseOnlyOneReleasedSlot(t *testing.T) {
 				t.Fatalf("admitted %v, live %d", got, livePods(r))
 			}
 		})
+	}
+}
+
+// Follow the same listing in a legal fixed order, no map randomisation.
+func TestReleasedSlotStaysWithTheFirstResume(t *testing.T) {
+	r, f, owner, donor, other, _ := restoreBeforePause(t, false)
+	ctx := t.Context()
+	if err := r.Pause(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	f.SetState(string(donor), sandboxtest.Paused, "")
+	visit := func(ids ...PodID) []PodID {
+		known := map[PodID]string{}
+		for id := range r.pods {
+			known[id] = r.cfg.Runtime
+		}
+		m, err := r.reconcileList(ctx, known, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.lock()()
+		var got []PodID
+		for _, id := range ids {
+			step, why := r.followLocked(r.pods[id], m, r.cfg.Now())
+			if step == stepResume {
+				got = append(got, id)
+			} else if step != stepNone {
+				t.Fatal(step, why)
+			}
+		}
+		return got
+	}
+	if got := visit(owner, donor, other); len(got) > 0 {
+		t.Fatal("unexpected first round", got)
+	}
+	if stateOf(t, r, donor) != PodPaused || runningSandboxes(f) != 2 {
+		t.Fatal("fixture")
+	}
+	if err := r.Resume(ctx, donor); err != nil {
+		t.Fatal(err)
+	}
+	if r.pods[donor].after != other {
+		t.Fatal("returning donor has no separate reservation")
+	}
+	if got := visit(donor, owner, other); len(got) != 1 || got[0] != owner {
+		t.Fatalf("first admission=%v want owner=%s before its donor=%s, both pending on a single free slot", got, owner, donor)
+	}
+}
+
+// The donor comes back as soon as it pauses. Either listing order must
+// serve the original owner before the donor's new reservation matures.
+func TestDonorReturnsWhileAnotherPauseIsPending(t *testing.T) {
+	r, f, owner, donor, other, _ := restoreBeforePause(t, false)
+	if err := r.Pause(t.Context(), other); err != nil {
+		t.Fatal(err)
+	}
+	f.SetState(string(donor), sandboxtest.Paused, "")
+	r.tick(t.Context())
+	if err := r.Resume(t.Context(), donor); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 8 {
+		if i == 4 {
+			f.Settle()
+		}
+		r.tick(t.Context())
+		if livePods(r) > 3 || runningSandboxes(f) > 3 {
+			t.Fatal("oversubscribed")
+		}
+		if i == 3 && (stateOf(t, r, owner) != PodHeld || stateOf(t, r, donor) != PodPaused) {
+			t.Fatal("returning donor took owner's place")
+		}
+	}
+	if stateOf(t, r, donor) != PodHeld {
+		t.Fatal("donor not restored after second release")
 	}
 }
