@@ -85,3 +85,17 @@ required. The exact donor pair is local to a leader. Takeover reconstructs
 the required number of pairs from current capacity, giving earlier
 placements first access to released slots. It cannot identify which of
 several concurrent donors originally backed a particular owner.
+
+### Replacement before creation
+
+A retirement can disappear from live inventory before the replacement
+appears as starting. If all vacancies plus starts on the same backing
+match outstanding retirement decisions, consider further retirements
+only for uncovered demand. A vacancy and the start that later fills it
+represent one slot. Neither represents a completed placement.
+
+For ordinary queued work, preserve a tenant's ready idle matches up to
+its remaining share and quota. Matching excludes incompatible clean
+placements and existing issue owners. Retain the previous precedence
+for already claimed tasks and returning guarantees. A tie after accounting
+for available starts still favors reuse. No new flag or schema is needed.

@@ -38,6 +38,8 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 - In fenced pools, keep a warm pod available when a held issue owner can
   reserve a pending pause on the same backing. Reconcile pending resumes
   in placement order before reporting capacity after takeover.
+- Account for replacements between retirement and creation. Preserve
+  compatible idle capacity for queued work below its share.
 
 ## [v0.6.0] - 2026-12-29
 
