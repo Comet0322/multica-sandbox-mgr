@@ -539,3 +539,9 @@ func (p *Pool) ExpectResume(id string) {
 		svc.ExpectResume(sandbox.PodID(id))
 	}
 }
+
+func (p *Pool) CancelResumeRetry(id string) {
+	if svc, ok := p.svc.(interface{ CancelResumeRetry(sandbox.PodID) }); ok {
+		svc.CancelResumeRetry(sandbox.PodID(id))
+	}
+}

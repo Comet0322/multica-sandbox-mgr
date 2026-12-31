@@ -190,3 +190,9 @@ func (f *Fleet) ExpectResume(id PodID) {
 		r.ExpectResume(id)
 	}
 }
+
+func (f *Fleet) CancelResumeRetry(id PodID) {
+	if r := f.owner(id); r != nil {
+		r.CancelResumeRetry(id)
+	}
+}

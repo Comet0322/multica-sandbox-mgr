@@ -106,6 +106,8 @@ type RemoteService struct {
 
 type remotePod struct {
 	expectedResumes int
+	retryTopUp      bool
+	retryUntil      time.Time
 
 	id        PodID
 	ticket    string
@@ -699,7 +701,12 @@ func (r *RemoteService) tick(ctx context.Context) {
 	var free []*remotePod
 	for _, pd := range r.pods {
 		// Pausing and resuming pods already count toward live.
-		if pd.expectedResumes > 0 && pd.state == PodPaused {
+		// A failed listing cannot authorize a resume. Give the core
+		// a bounded retry window starting with the first good listing.
+		if pd.retryTopUp && pd.retryUntil.IsZero() {
+			pd.retryUntil = now.Add(r.cfg.StartTimeout)
+		}
+		if (pd.expectedResumes > 0 || pd.retryTopUp && now.Before(pd.retryUntil)) && pd.state == PodPaused {
 			expected++
 		}
 		if pd.state == PodStarting || pd.state == PodFree {
@@ -1199,7 +1206,8 @@ func (r *RemoteService) TryResumeAfterPause(id PodID) bool {
 func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	unlock := r.lock()
 	pd := r.pods[id]
-	if pd != nil && pd.expectedResumes > 0 {
+	expected := pd != nil && pd.expectedResumes > 0
+	if expected {
 		pd.expectedResumes--
 	}
 	switch {
@@ -1213,9 +1221,13 @@ func (r *RemoteService) Resume(ctx context.Context, id PodID) error {
 	pausing := pd.state == PodPausing
 	var after PodID
 	if _, stale := r.retries["list"]; stale {
+		if expected {
+			pd.retryTopUp, pd.retryUntil = true, time.Time{}
+		}
 		unlock()
 		return ErrNoRoom
 	}
+	pd.retryTopUp = false
 	if pausing && !r.roomLocked() {
 		for _, other := range r.pods {
 			if other.after != id {
@@ -1587,5 +1599,13 @@ func (r *RemoteService) ExpectResume(id PodID) {
 	defer r.lock()()
 	if pd := r.pods[id]; pd != nil {
 		pd.expectedResumes++
+	}
+}
+
+// CancelResumeRetry releases only the refill guard left by a stale list.
+func (r *RemoteService) CancelResumeRetry(id PodID) {
+	defer r.lock()()
+	if pd := r.pods[id]; pd != nil {
+		pd.retryTopUp = false
 	}
 }

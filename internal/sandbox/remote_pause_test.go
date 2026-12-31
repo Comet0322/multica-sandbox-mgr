@@ -598,3 +598,70 @@ func TestTopUpBetweenDeleteAndResume(t *testing.T) {
 		}
 	}
 }
+
+func TestRestoreRetryAfterFailedListing(t *testing.T) {
+	for _, mode := range []string{"retry", "cancel", "abandoned"} {
+		t.Run(mode, func(t *testing.T) {
+			f := sandboxtest.New(t)
+			now := time.Now()
+			r, id := clockedHeldPod(t, f, nil, &now)
+			ctx := t.Context()
+			if err := r.Pause(ctx, id); err != nil {
+				t.Fatal(err)
+			}
+			r.tick(ctx)
+			donor := registerRemote(r, f.Sandboxes()[1].Env[PodTicketEnv])
+			if got, err := r.Create(ctx); got != donor || err != nil {
+				t.Fatal(got, err)
+			}
+			r.Want(3)
+			r.ExpectResume(id)
+			if err := r.Delete(ctx, donor, AuditLabel{}); err != nil {
+				t.Fatal(err)
+			}
+			f.FailListings(true)
+			r.tick(ctx)
+			if !errors.Is(r.Resume(ctx, id), ErrNoRoom) || r.ListAvailable() {
+				t.Fatal("stale list admitted resume")
+			}
+			f.FailListings(false)
+			r.tick(ctx)
+			if r.ListAvailable() {
+				t.Fatal("backoff ignored")
+			}
+			now = now.Add(2 * time.Minute)
+			// After a failed list the ramp may start only one pod per poll.
+			for range 4 {
+				r.tick(ctx)
+			}
+			if f.Creates() != 4 || stateOf(t, r, id) != PodPaused {
+				t.Fatal("retry slot consumed", f.Creates())
+			}
+			for _, sb := range f.Sandboxes() {
+				if sb.State == sandboxtest.Running {
+					registerRemote(r, sb.Env[PodTicketEnv])
+				}
+			}
+			switch mode {
+			case "retry":
+				r.ExpectResume(id)
+				if err := r.Resume(ctx, id); err != nil {
+					t.Fatal(err)
+				}
+				r.tick(ctx)
+				if stateOf(t, r, id) != PodHeld || f.Creates() != 4 {
+					t.Fatal("resume starved")
+				}
+				return
+			case "cancel":
+				r.CancelResumeRetry(id)
+			case "abandoned":
+				now = now.Add(time.Minute)
+			}
+			r.tick(ctx)
+			if f.Creates() != 5 || stateOf(t, r, id) != PodPaused {
+				t.Fatal("unused retry blocked replenishment", f.Creates())
+			}
+		})
+	}
+}

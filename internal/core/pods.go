@@ -31,6 +31,8 @@ type pod struct {
 	// claimed tasks the policy placed on it that it has not been handed yet.
 	leases map[string]*lease
 	queue  []*TaskRow
+	// Tasks returned to waiting after the pool refused a resume.
+	refused []string
 }
 
 // handBack is a pod the policy handed back, with the cause for the audit
@@ -225,11 +227,14 @@ func (c *Core) callPool(ctx context.Context, call poolCall) {
 			c.log.Info("pool has no room to resume the pod; planned again", "pod_id", call.pod)
 			c.mu.Lock()
 			if pd := c.held[call.pod]; pd != nil {
+				pd.refused = nil
 				for _, t := range pd.queue {
+					pd.refused = append(pd.refused, t.ID)
 					placeOn(t, "")
 					c.saveTaskLocked(t)
 				}
 				pd.queue = nil
+				c.releaseRetryLocked(pd, "")
 			}
 			c.applyLocked(c.policy.ResumeRefused(call.pod))
 			c.mu.Unlock()
@@ -358,4 +363,20 @@ func firstLease(pd *pod) *lease {
 		}
 	}
 	return first
+}
+
+// A refused owner can have several siblings. Only the last cancellation
+// releases its retry guard. The remote also bounds it if dispatch stops.
+func (c *Core) releaseRetryLocked(pd *pod, task string) {
+	if task != "" {
+		if !slices.Contains(pd.refused, task) {
+			return
+		}
+		pd.refused = slices.DeleteFunc(pd.refused, func(id string) bool { return id == task })
+	}
+	if len(pd.refused) == 0 {
+		if p, ok := c.pool.(interface{ CancelResumeRetry(string) }); ok {
+			p.CancelResumeRetry(pd.ID)
+		}
+	}
 }

@@ -162,3 +162,12 @@ A removed owner no longer counts. A new leader rebuilds placements from
 the dispatch record and the service listing. No notice is persisted.
 This does not reserve physical capacity against another admitted restore
 or permit delivery before the new generation registers.
+
+If the queued call encounters a failed list it still returns no room.
+Fresh creates continue to yield for at most one start timeout from the
+first successful poll after that refusal. This keeps the vacancy through
+list backoff without issuing a resume from stale data. A fresh resume
+consumes the guard even if another legitimate start took the vacancy.
+Cancellation of the last refused sibling releases it immediately.
+Neither the guard nor the notice changes the live count or carries over
+to a new leader.

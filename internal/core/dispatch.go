@@ -36,6 +36,9 @@ func (c *Core) applyLocked(ds []policy.Decision) (claim *policy.Claim, acquire *
 			c.log.Info("pod paused for its key", "pod_id", d.Pod, "task_id", d.Task)
 			c.calls = append(c.calls, poolCall{pod: d.Pod, resume: false})
 		case policy.Resume:
+			if pd := c.held[d.Pod]; pd != nil {
+				pd.refused = nil
+			}
 			// A service poll can run between HandBack and Resume. Let
 			// the pool defer speculative creation until the queued call.
 			if pool, ok := c.pool.(interface{ ExpectResume(string) }); ok {
@@ -159,6 +162,9 @@ func (c *Core) dropClaimedLocked(taskID, reason string) {
 		return
 	}
 	delete(c.claimed, taskID)
+	for _, pd := range c.held {
+		c.releaseRetryLocked(pd, taskID)
+	}
 	c.unqueueLocked(taskID)
 	t.State, t.EndedAt, t.EndReason, t.Payload = TaskEnded, c.now(), reason, nil
 	c.saveTaskLocked(t)

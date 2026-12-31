@@ -318,3 +318,21 @@ func TestRestoreProtectsSlotBeforeHandBack(t *testing.T) {
 		t.Fatal(p.order)
 	}
 }
+
+func (p *replenishingPool) CancelResumeRetry(id string) { p.order = append(p.order, "cancel "+id) }
+func TestCancelledRestoreReleasesRetry(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 1, HoldTimeout: time.Hour}, tenant("A", policy.TenantSettings{}))
+	p := &replenishingPool{fakePool: r.pool}
+	r.core.Connect(r.source, p)
+	r.pool.add("x", "A")
+	r.runOn("x", "first", "issue:x")
+	r.pool.add("w", "A")
+	r.pool.noRoom = 1
+	r.source.addTask("A", policy.KindPool, "second", "issue:x", "alice", 0)
+	r.dispatch()
+	r.source.end("second", "cancelled")
+	r.core.ReconcileOnce(t.Context())
+	if !slices.Equal(p.order, []string{"expect x", "delete w", "resume x", "cancel x"}) {
+		t.Fatal(p.order)
+	}
+}
