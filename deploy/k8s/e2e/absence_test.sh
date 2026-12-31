@@ -140,3 +140,80 @@ no_managed_pods
 fixture=$'one Running\ntwo Terminated\n'
 if no_managed_pods; then exit 1; fi
 echo "PASS: a failed listing cannot certify an empty pool"
+
+# Exercise the real readers with no API credentials or cluster.
+sed -n '/^default_admin() {/,/^}/p; /^run_sandboxes() {/,/^}/p; /^pod_gone() {/,/^}/p; /^manager_forgot() {/,/^}/p; /^delete_managed_pods() {/,/^}/p; /^port_free() {/,/^}/p' "$(dirname "$0")/lib.sh" >"$tmp/guards"
+# shellcheck disable=SC1091
+. "$tmp/guards"
+adminctl() { echo kind-sandbox-dev; seq 100000; return "$rc"; }
+rc=0
+default_admin
+rc=7
+if default_admin; then exit 1; fi
+curl() { return "$rc"; }
+port_free loopback
+for rc in 0 22 28 52; do
+	if port_free loopback; then exit 1; fi
+done
+inventory() { echo "$fixture"; return "$rc"; }
+rc=0
+for fixture in '' '{}' '{"pods":null}' '{"pods":[{}]}' '{"pods":[{"id":"old","phase":"held"}]}'; do
+	if manager_forgot old; then exit 1; fi
+done
+fixture='{"pods":[{"id":"old","phase":"failed"}]}'
+manager_forgot old
+fixture='{"pods":[]}'
+manager_forgot old
+rc=7
+if manager_forgot old; then exit 1; fi
+echo "PASS: read all contexts and require successful status, fresh inventory and free listener"
+
+run=fixture
+sbx() {
+	if [ "$1" = DELETE ]; then touch "$tmp/deleted"; return 7; fi
+	echo "$fixture"
+	return "$rc"
+}
+fixture='{"items":[],"pagination":{"totalItems":0,"hasNextPage":false}}'
+if no_managed_pods || pod_gone old || delete_managed_pods; then exit 1; fi
+rc=0
+no_managed_pods
+pod_gone old
+delete_managed_pods
+for fixture in '' '{}' '{"items":[],"pagination":{"totalItems":1,"hasNextPage":true}}' '{"items":[{"id":"old"}],"pagination":{"totalItems":1,"hasNextPage":false}}'; do
+	if no_managed_pods || pod_gone old || delete_managed_pods; then exit 1; fi
+done
+[ ! -e "$tmp/deleted" ]
+fixture='{"items":[{"id":"old","status":{"state":"Running"}}],"pagination":{"totalItems":1,"hasNextPage":false}}'
+if pod_gone old || delete_managed_pods; then exit 1; fi
+[ -e "$tmp/deleted" ]
+echo "PASS: empty, partial, invalid and failed listings, live Pod and failed deletion"
+
+ts1=x ts2=y
+lease_pod() { echo "$1"; }
+sbx() {
+	case "$2" in
+		/live-pods) echo "$live_fixture" ;;
+		*) printf '{"id":"%s","status":{"state":"Running"},"extensions":{"generation":"1"}}' "${2##*/}" ;;
+	esac
+	return "$rc"
+}
+live_fixture='{"pods":[{"sandboxId":"x","generation":1,"uid":"u1"},{"sandboxId":"y","generation":1,"uid":"u2"}]}'
+printf 'ns a u1\nns b u2\n' >"$state/privacy-pods"
+mcp_owners >/dev/null
+rc=7
+if mcp_owners >/dev/null; then exit 1; fi
+rc=0
+printf 'ns a u1\nns c u3\n' >"$state/privacy-pods"
+if mcp_owners >/dev/null; then exit 1; fi
+printf 'ns a u1\nns b u2\n' >"$state/privacy-pods"
+saved=$live_fixture
+for live_fixture in "${saved/u2/u1}" "${saved/1,/2,}" '{}'; do
+	if mcp_owners >/dev/null; then exit 1; fi
+done
+adminctl() { echo u1; return "$rc"; }
+pod_uid_matches ns a u1
+if pod_uid_matches ns a u2; then exit 1; fi
+rc=7
+if pod_uid_matches ns a u1; then exit 1; fi
+echo "PASS: require each owner generation in the checked UID set and reject replacements"

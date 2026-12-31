@@ -34,3 +34,29 @@ branch_absent() {
 	status=$(curl -sS -o /dev/null -w '%{http_code}' -H @"$gitlab_state/seed-header" "$gitlab_api$1") || return 1
 	[ "$status" = 404 ]
 }
+
+pod_uid_matches() {
+	local uid
+	uid=$(adminctl --context "$admin" -n "$1" get pod "$2" -o jsonpath='{.metadata.uid}') || return 1
+	[ -n "$3" ] && [ "$uid" = "$3" ]
+}
+
+# The manager's lease identifies a sandbox. Bind its running generation to
+# exactly one UID from the same inventory the evidence loop consumes.
+mcp_owners() {
+	[ -n "$remote" ] || return 0
+	local live task id gen uid
+	live=$(sbx GET /live-pods) || return 1
+	jq -es 'length == 1 and (.[0].pods | type == "array" and
+		(length == (unique_by(.uid) | length)) and (length == (unique_by(.sandboxId) | length)))' <<<"$live" >/dev/null || return 1
+	for task in "$ts1" "$ts2"; do
+		id=$(lease_pod "$task") || return 1
+		gen=$(sbx GET "/sandboxes/$id" | jq -er --arg id "$id" '
+			select(.id == $id and .status.state == "Running") | .extensions.generation | tonumber | select(. > 0)') || return 1
+		uid=$(jq -er --arg id "$id" --argjson gen "$gen" '
+			[.pods[] | select(.sandboxId == $id)] | select(length == 1) |
+			.[0] | select(.generation == $gen) | .uid | select(type == "string" and length > 0)' <<<"$live") || return 1
+		awk -v uid="$uid" '$3 == uid {n++} END {exit n != 1}' "$state/privacy-pods" || return 1
+		printf '%s %s %s\n' "$id" "$gen" "$uid"
+	done
+}

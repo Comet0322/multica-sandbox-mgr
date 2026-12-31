@@ -120,9 +120,10 @@ company_cleanup() {
 }
 
 preflight
-! curl -fsS -o /dev/null "http://127.0.0.1:$pod_port/healthz" 2>/dev/null || fail "an e2e manager listens on $pod_port: one run at a time"
-adminctl --context "$admin" get namespace "$cns" >/dev/null 2>&1 && fail "namespace $cns exists: another company run, or one not cleaned up"
-trap company_cleanup EXIT
+port_free "http://127.0.0.1:$pod_port/healthz" || fail "manager listener present or check failed"
+existing=$(adminctl --context "$admin" get namespace "$cns" --ignore-not-found -o name) || fail "cannot check the company namespace"
+[ -z "$existing" ] || fail "company namespace already exists"
+trap 'company_cleanup || exit 1' EXIT
 trap 'exit 130' INT TERM
 # Hold the admin port from now on, answering as an admin API would, so that
 # another e2e run refuses to start while this one deploys; the port-forward

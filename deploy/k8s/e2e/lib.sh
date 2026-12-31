@@ -65,7 +65,10 @@ k() { kubectl -n "$NS" "$@"; }
 # namespace's Postgres. admin is that context, empty when there is none.
 adminctl() { KUBECONFIG=${E2E_ADMIN_KUBECONFIG:-$HOME/.kube/config} kubectl "$@"; }
 admin=${E2E_ADMIN_CONTEXT:-}
-if [ -z "$admin" ] && adminctl config get-contexts -o name 2>/dev/null | grep -qx kind-sandbox-dev; then admin=kind-sandbox-dev; fi
+default_admin() {
+	adminctl config get-contexts -o name 2>/dev/null | grep -x kind-sandbox-dev >/dev/null
+}
+if [ -z "$admin" ] && default_admin; then admin=kind-sandbox-dev; fi
 
 # The dispatch record: E2E_DATABASE_URL as given, else a database of this run's
 # own on the kind namespace's Postgres (deploy/k8s/dev/manager-db.sh), dropped
@@ -93,7 +96,7 @@ pass() {
 fail() {
 	echo "FAIL: $*" >&2
 	[ -f "$state/manager.log" ] && tail -n 40 "$state/manager.log" >&2
-	curl -fsS "$ADMIN/v1/inventory" 2>/dev/null | jq -c '{pods: [.pods[] | {name, phase, kind, workspace_id, key, task_id}], workspaces: [.workspaces[] | {slug, queued, occupied_pods}]}' >&2
+	curl --max-time 10 -fsS "$ADMIN/v1/inventory" 2>/dev/null | jq -c '{pods: [.pods[] | {name, phase, kind, workspace_id, key, task_id}], workspaces: [.workspaces[] | {slug, queued, occupied_pods}]}' >&2
 	exit 1
 }
 # wait_for DESCRIPTION SECONDS COMMAND...: run COMMAND every 2s until it
@@ -119,13 +122,18 @@ sbx() {
 		headers=(-H "X-Sandbox-Term: $term" -H "X-Sandbox-Scope: e2e-$run" -H "X-Sandbox-Runtime: $runtime")
 		path=/fenced$path
 	fi
-	curl --connect-timeout 10 -fsS -X "$1" "$remote/v1$path" "${headers[@]}" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"
+	curl --connect-timeout 10 --max-time 45 -fsS -X "$1" "$remote/v1$path" "${headers[@]}" -H "OPEN-SANDBOX-API-KEY: $(cat "$E2E_SANDBOX_SERVICE_KEY_FILE")"
 }
 # run_sandboxes prints this run's sandboxes in the sandbox service: ID and state.
 run_sandboxes() {
-	local filter
-	filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri')
-	sbx GET "/sandboxes?pageSize=200&metadata=$filter" | jq -r '.items[] | "\(.id) \(.status.state)"'
+	local filter reply
+	filter=$(jq -rn --arg v "e2e-$run" '"sandbox-manager/instance=\($v)" | @uri') || return 1
+	reply=$(sbx GET "/sandboxes?pageSize=200&metadata=$filter") || return 1
+	jq -es 'length == 1 and (.[0] | (.items | type == "array") and
+		.pagination.totalItems == (.items | length) and .pagination.hasNextPage == false and
+		all(.items[]; (.id | type == "string" and test("^[a-zA-Z0-9_-]+$")) and
+			(.status.state | IN("Pending","Running","Pausing","Paused","Resuming","Stopping","Terminated","Failed"))))' <<<"$reply" >/dev/null || return 1
+	jq -r '.items[] | [.id,.status.state] | join(" ")' <<<"$reply"
 }
 # sandbox_state and sandbox_generation read one sandbox of this run.
 sandbox_state() { sbx GET "/sandboxes/$1" 2>/dev/null | jq -r '.status.state // empty'; }
@@ -155,16 +163,36 @@ pod_exists() {
 	fi
 	k get pod "$1" >/dev/null 2>&1
 }
-pod_gone() { ! pod_exists "$1"; }
+pod_gone() {
+	local listed
+	if [ -z "$remote" ]; then
+		listed=$(k get pod "$1" --ignore-not-found -o name) && [ -z "$listed" ]
+		return
+	fi
+	listed=$(managed_pods) || return 1
+	! [[ $'\n'$listed$'\n' == *$'\n'"$1"$'\n'* ]]
+}
+manager_forgot() {
+	inventory | jq -es --arg id "$1" 'length == 1 and (.[0].pods |
+		type == "array" and all(.[]; (.id | type == "string" and length > 0) and
+			(.id != $id or .phase == "failed")))' >/dev/null
+}
 # delete_managed_pods deletes every pod of the manager's and waits until they
 # are gone; in remote mode, every sandbox of this run.
 delete_managed_pods() {
 	if [ -n "$remote" ]; then
-		local id st n=0
+		local id st n=0 listed
+		listed=$(run_sandboxes) || return 1
+		[ -n "$listed" ] || return 0
 		while read -r id st; do
-			[ "$st" = Terminated ] || { sbx DELETE "/sandboxes/$id" >/dev/null && n=$((n + 1)); }
-		done < <(run_sandboxes)
-		for _ in $(seq 60); do no_managed_pods && break; sleep 2; done
+			[ "$st" = Terminated ] || { sbx DELETE "/sandboxes/$id" >/dev/null || return 1; n=$((n + 1)); }
+		done <<<"$listed"
+		for _ in $(seq 60); do
+			listed=$(managed_pods) || return 1
+			[ -n "$listed" ] || break
+			sleep 2
+		done
+		[ -z "$listed" ] || return 1
 		echo "deleted $n sandboxes in the sandbox service"
 		return
 	fi
@@ -186,7 +214,7 @@ manager=""
 start_manager() {
 	launch_manager "$state/manager.log" "$@"
 	manager=$!
-	wait_for "the manager's admin API" 30 curl -fsS "$ADMIN/v1/inventory"
+	wait_for "the manager's admin API" 30 curl --max-time 10 -fsS "$ADMIN/v1/inventory"
 }
 # launch_manager LOG [NAME=VALUE...]: start a manager with the base settings
 # and these in the background, its output appended to LOG; $! is its PID.
@@ -249,7 +277,7 @@ overrides() {
 	sleep 2
 }
 
-inventory() { curl -fsS "$ADMIN/v1/inventory"; }
+inventory() { curl --max-time 10 -fsS "$ADMIN/v1/inventory"; }
 leases() { curl -fsS "$ADMIN/v1/leases"; }
 # lease_pod TASK prints the name of the pod that ran TASK.
 lease_pod() {
@@ -269,10 +297,10 @@ watch_pods() {
 	set +e
 	while :; do
 		if [ -n "$remote" ]; then
-			adminctl get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' 2>/dev/null >>"$state/pods-seen"
+			adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' 2>/dev/null >>"$state/pods-seen"
 		fi
 		k get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.name} {.status.podIP}{"\n"}{end}' 2>/dev/null >>"$state/pods-seen"
-		curl -fsS "$ADMIN/v1/inventory" 2>/dev/null | jq -r '.pods[] | "\(.id) \(.name)"' >>"$state/pod-ids" 2>/dev/null
+		curl --max-time 10 -fsS "$ADMIN/v1/inventory" 2>/dev/null | jq -r '.pods[] | "\(.id) \(.name)"' >>"$state/pod-ids" 2>/dev/null
 		sleep 1
 	done
 }
@@ -389,9 +417,9 @@ stop_mcp_echo() {
 # Snapshot once so the log and HOME checks cover exactly the same pods.
 privacy_pods() {
 	if [ -n "$remote" ]; then
-		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
+		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{" "}{.metadata.uid}{"\n"}{end}'
 	else
-		adminctl --context "$admin" -n "$NS" get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
+		adminctl --context "$admin" -n "$NS" get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{" "}{.metadata.uid}{"\n"}{end}'
 	fi
 }
 # pod_logs and pod_files_with_secret (the files under the pod's HOME that hold
@@ -462,7 +490,8 @@ teardown() {
 	stop_mcp_echo
 	stop_manager
 	step "teardown"
-	delete_managed_pods
+	local cleanup_failed=0
+	delete_managed_pods || cleanup_failed=1
 	local w a n=0
 	while read -r w a; do
 		ws=$w call POST "/api/agents/$a/archive" >/dev/null 2>&1 && n=$((n + 1))
@@ -478,9 +507,19 @@ teardown() {
 			echo "DROP DATABASE IF EXISTS $run_db WITH (FORCE);" | pg && echo "dropped database $run_db"
 		fi
 	fi
-	left=$(managed_pods)
-	[ -z "$left" ] && echo "no pods left" || echo "pods left: $left" >&2
+	left=$(managed_pods) || cleanup_failed=1
 	echo "state and manager log: $state"
+	if [ "$cleanup_failed" != 0 ] || [ -n "$left" ]; then
+		echo "FAIL: could not confirm pod cleanup" >&2
+		return 1
+	fi
+	echo "no pods left"
+}
+
+# Only connection refusal on the loopback address indicates a free port.
+port_free() {
+	curl -sS --max-time 10 -o /dev/null "$1" 2>/dev/null && return 1
+	[ "$?" = 7 ]
 }
 
 # preflight: the namespace must hold no pod of another manager, which this one
@@ -489,7 +528,7 @@ preflight() {
 	k auth can-i create pods >/dev/null || fail "the kubeconfig may not create pods in $NS"
 	curl -fsS "$API/health" >/dev/null || fail "no Multica backend at $API"
 	no_managed_pods || fail "namespace $NS already has managed pods (another manager?): $(managed_pods | tr '\n' ' ')"
-	! curl -fsS -o /dev/null "$ADMIN/v1/inventory" 2>/dev/null || fail "something already listens on $ADMIN"
+	port_free "$ADMIN/v1/inventory" || fail "admin listener present or check failed"
 	if [ -n "$run_db" ]; then
 		echo "CREATE DATABASE $run_db OWNER sandbox_manager;" | pg || fail "could not create the run's database $run_db"
 	fi
