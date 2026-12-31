@@ -150,3 +150,69 @@ func TestIdleTickStopsOnLossOfAuthority(t *testing.T) {
 		})
 	}
 }
+
+// An idle-only turn restricts selection. If the server returns a different
+// task, its real owner still governs placement, including a needed resume.
+func TestIdleTurnUsesActualOwnerAfterQueueChange(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 3, HoldTimeout: time.Hour, SharedKey: func(k string) bool { return k != "" }}, tenant("A", policy.TenantSettings{Quota: 3}))
+	r.pool.add("owner", "A")
+	r.runOn("owner", "old", "kept")
+	for _, pod := range []string{"active", "one", "two"} {
+		r.pool.add(pod, "A")
+		r.source.addTask("A", policy.KindPool, pod, "", "alice", 0)
+		r.dispatch()
+		if r.next(pod) != pod {
+			t.Fatal(pod)
+		}
+		r.core.TaskRunning(pod, pod)
+	}
+	r.core.TaskEnded("one", "one", "done")
+	r.core.TaskEnded("two", "two", "done")
+	r.source.addTask("A", policy.KindPool, "first", "", "alice", 0)
+	r.source.addTask("A", policy.KindPool, "hint", "", "alice", time.Second)
+	prior, _, _ := r.source.snapshot()
+	swapped := false
+	r.core.Connect(cancelAfterClaim{r.source, func() {
+		if swapped {
+			return
+		}
+		swapped = true
+		r.source.mu.Lock()
+		delete(r.source.queues, "A")
+		r.source.mu.Unlock()
+		r.source.addTask("A", policy.KindPool, "actual", "kept", "alice", 0)
+	}}, r.pool)
+	r.dispatch()
+	r.flush()
+	claims, _, _ := r.source.snapshot()
+	_, backs := r.pool.snapshot()
+	if len(claims)-len(prior) != 2 || len(backs) != 1 || r.state("owner") != core.PodResuming || r.phase("active") != policy.PhaseRunning {
+		t.Fatal(claims, backs, r.pool.pauseCalls())
+	}
+	first := r.next("one")
+	second := r.next("two")
+	if !((first == "first" && second == "") || (first == "" && second == "first")) {
+		t.Fatal(first, second)
+	}
+	if r.next("active") != "" {
+		t.Fatal("active task interrupted")
+	}
+	r.pool.resumed("owner")
+	if r.next("owner") != "actual" {
+		t.Fatal("not handed to its original owner")
+	}
+	r.core.TaskRunning("owner", "actual")
+	if r.next("owner") != "" {
+		t.Fatal("duplicate handoff")
+	}
+	r.flush()
+	rec, err := r.store.Load(t.Context())
+	if err != nil || len(rec.Tasks) != 3 {
+		t.Fatal(len(rec.Tasks), err)
+	}
+	for _, row := range rec.Tasks {
+		if row.ID == "hint" || row.ID == "active" && row.PodID != "active" || row.ID == "actual" && row.PodID != "owner" {
+			t.Fatal(row.ID, row.PodID)
+		}
+	}
+}

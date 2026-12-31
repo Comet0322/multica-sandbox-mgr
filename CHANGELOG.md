@@ -27,6 +27,10 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ### Fixed
 
+- After an idle placement on a periodic tick, check fair order once
+  more for a queued task with a ready idle pod. A changed task still
+  follows its actual owner. No new configuration or migration is needed.
+
 - Recheck fair order for each pod in a registration batch and each owned
   task completion. Give missing registrations a shared 15 ms deadline
   before assigning a surplus warm slot, and stop new claims on a known

@@ -11,7 +11,15 @@ yet. Neither a signal nor a start establishes that a tenant received a slot.
   that batch, and count owned task completions in each completion batch.
   Try at most that many serial rounds. Recompute ordering after a claim,
   placement or reclamation. Stop when no progress is possible. A periodic
-  tick still refreshes demand and runs one round.
+  tick refreshes demand once. If its first upstream request returns the
+  expected task and places it on the same idle pod, allow at most one
+  additional request for known work. Recheck dispatch authority, pool
+  capacity and fair order. Only proceed when the next eligible target has
+  its own ready idle pod, with one kind and no task waiting for placement.
+  That selection cannot acquire or reclaim a pod. A pending list can go
+  stale between requests. The actual key still determines placement, so
+  an unexpected follow-up can give back an idle pod to resume its owner.
+  An empty or failed second request ends the round.
 - A newly acquired warm pod may serve only some workspaces so far. If all
   ready claimants have reached their integer target and an eligible
   claimant on that backing lacks a guarantee or two slots, allow the other
