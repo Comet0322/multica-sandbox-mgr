@@ -3,7 +3,7 @@ package policy
 import "testing"
 
 func TestExclusiveEligibility(t *testing.T) {
-	for _, mode := range []string{"unique", "either", "competitor not ready", "alternative lost", "different backing", "multiple kinds", "claimed", "owner", "quota", "excluded", "not registered", "three pods", "other idle", "lender"} {
+	for _, mode := range []string{"unique", "unregistered third", "stale third", "usable third", "either", "competitor not ready", "alternative lost", "different backing", "multiple kinds", "claimed", "owner", "quota", "excluded", "not registered", "three pods", "other idle", "lender"} {
 		t.Run(mode, func(t *testing.T) {
 			p, r := turnover(t, []int{1, 2, 2, 2, 3}, []int{1, 1, 0, 0, 0})
 			p.PodAcquired("shared", "a", "b")
@@ -12,6 +12,9 @@ func TestExclusiveEligibility(t *testing.T) {
 			expected := "shared"
 			checks := 0
 			p.cfg.Ready = func(id, z string, k Kind) bool {
+				if z == "e" && mode == "stale third" {
+					return false
+				}
 				if id == "exclusive" && z == "a" {
 					checks++
 					return mode != "alternative lost" || checks == 1
@@ -19,6 +22,15 @@ func TestExclusiveEligibility(t *testing.T) {
 				return !(mode == "competitor not ready" && id == "shared" && z == "b")
 			}
 			switch mode {
+			case "unregistered third", "stale third", "usable third":
+				p.PendingChanged("e", KindPool, []Pending{{ID: "third", Status: StatusQueued}})
+				if mode != "unregistered third" {
+					p.PodRegistered("exclusive", "e")
+					p.PodRegistered("shared", "e")
+				}
+				if mode != "usable third" {
+					expected = "exclusive"
+				}
 			case "unique":
 				expected = "exclusive"
 			case "either":

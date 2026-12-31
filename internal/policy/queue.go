@@ -356,9 +356,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	return ds
 }
 
-// exclusiveWarm preserves the chosen tenant and kind. When the only
-// two queued users of a pair have a single feasible matching, keep
-// the shared pod for the user who cannot take the alternative.
+// exclusiveWarm preserves the chosen tenant and kind. If only the
+// first tenant can use the other pod, leave the selected pod for a
+// queued tenant who can claim it. Check at most two warm pods per user.
 func (p *Policy) exclusiveWarm(first Target, selected *podState, req ClaimRequest) *podState {
 	var other *podState
 	for _, pd := range p.pods {
@@ -373,7 +373,7 @@ func (p *Policy) exclusiveWarm(first Target, selected *podState, req ClaimReques
 	if other == nil || !other.tenants[first.Tenant] {
 		return selected
 	}
-	var second string
+	shared := false
 	for _, id := range req.Tenants {
 		tg := Target{id, first.Kind}
 		if id == first.Tenant || len(p.unclaimed(tg)) == 0 || p.probing(tg) || !p.claimable(tg, req) || !p.mayTakePod(id) || p.pendingOwner(tg) != nil {
@@ -382,13 +382,14 @@ func (p *Policy) exclusiveWarm(first Target, selected *podState, req ClaimReques
 		if !p.clean(first.Kind) && p.idlePod(id, first.Kind, nil) != nil {
 			continue
 		}
-		if second != "" {
+		if other.tenants[id] && p.ready(other, id, first.Kind) {
 			return selected
 		}
-		second = id
+		if !shared && selected.tenants[id] && p.ready(selected, id, first.Kind) {
+			shared = true
+		}
 	}
-	if second == "" || !selected.tenants[second] || !p.ready(selected, second, first.Kind) ||
-		(other.tenants[second] && p.ready(other, second, first.Kind)) || !p.ready(other, first.Tenant, first.Kind) {
+	if !shared || !p.ready(other, first.Tenant, first.Kind) {
 		return selected
 	}
 	return other
