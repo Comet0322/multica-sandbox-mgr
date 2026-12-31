@@ -244,11 +244,15 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 	}
 	w.upstream.enqueueIssue("t2", "issue-2")
 	h.dispatch()
-	if n := w.upstream.claimCount(); n != 1 {
-		t.Fatalf("claims = %d while the record cannot be written, want 1", n)
+	if n := w.upstream.claimCount(); n != 0 {
+		t.Fatalf("claims = %d before recording the acquisition, want 0", n)
 	}
 
 	w.store.failWith(nil)
+	h.dispatch()
+	if n := w.upstream.claimCount(); n != 1 {
+		t.Fatalf("claims = %d after recovery, want 1", n)
+	}
 	if got := pods[0].pollBatch(); !slices.Equal(got, []string{"t1"}) {
 		t.Fatalf("the pod got %v once the record was written, want t1", got)
 	}
