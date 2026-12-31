@@ -182,7 +182,7 @@ func (p *Pool) Resume(ctx context.Context, pod string) error {
 }
 
 func podInfo(sp sandbox.PodInfo) core.PodInfo {
-	return core.PodInfo{Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
+	return core.PodInfo{ReservedDeletion: sp.ReservedDeletion, Runtime: sp.Runtime, ID: string(sp.ID), Name: sp.Label, State: core.PodState(sp.State), CreatedAt: sp.CreatedAt, LastSeen: sp.LastSeen, Reason: sp.Reason}
 }
 
 // Pod reports one pod.

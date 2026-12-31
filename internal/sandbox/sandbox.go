@@ -130,7 +130,10 @@ const DefaultLostRetention = 10 * time.Minute
 
 // PodInfo is one pod as the inventory lists it.
 type PodInfo struct {
-	Runtime string
+	// ReservedDeletion marks a paused owner waiting for an accepted
+	// restore on a retiring slot omitted from the live pod count.
+	ReservedDeletion bool `json:"-"`
+	Runtime          string
 	// Registering is true only once the prior incarnation was confirmed
 	// paused and a resume was requested. Generation then identifies the
 	// successor, which may register before the next running listing.

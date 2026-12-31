@@ -167,8 +167,11 @@ func (s PodState) Holds() bool {
 
 // PodInfo is one pod as its Pool reports it.
 type PodInfo struct {
-	Runtime string
-	ID      string
+	// ReservedDeletion marks a paused owner waiting for an accepted
+	// restore on a retiring slot omitted from the live pod count.
+	ReservedDeletion bool `json:"-"`
+	Runtime          string
+	ID               string
 	// Name is the pod's name, shown only.
 	Name      string
 	State     PodState

@@ -71,7 +71,7 @@ func (c *Core) View() View {
 
 // Snapshot reads local state without triggering lifecycle operations.
 func (c *Core) Snapshot() View {
-	live, _, _ := c.livePods()
+	live, _, _, _ := c.livePods()
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := View{Pods: map[string]PodView{}, Shares: c.policy.Shares(), LivePods: live, Queued: map[string][]policy.Pending{}}

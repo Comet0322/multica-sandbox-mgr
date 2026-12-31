@@ -191,8 +191,11 @@ func (p *Policy) claimAnswered(tg Target, t *Task, failed bool) {
 // ClaimRequest asks for a claim, with what the caller knows of the pods the
 // policy does not hold.
 type ClaimRequest struct {
-	Capacity  map[string]Capacity
-	Exhausted map[string]bool
+	// ReservedDeletions names accepted restore owners absent from LivePods
+	// because the deletion providing their slot is still being confirmed.
+	ReservedDeletions []string
+	Capacity          map[string]Capacity
+	Exhausted         map[string]bool
 	// Tenants are the tenants that may be claimed from, in rotation order
 	// for claims no queued task orders.
 	Tenants []string
@@ -348,6 +351,34 @@ func (p *Policy) roomFor(tg Target, req ClaimRequest, covered map[Target]int) De
 	return p.makeRoom(tg, req, covered, false)
 }
 
+// committedRestores recognizes a full backing hidden by deletion-backed
+// restores. Require both the pool's distinct reservations and a complete
+// policy placement for every slot. Do not charge uncertain starts or
+// count a donor still present in the live inventory twice.
+func (p *Policy) committedRestores(req ClaimRequest, k Kind) bool {
+	if len(req.ReservedDeletions) == 0 || req.Starting != 0 {
+		return false
+	}
+	limit, live := p.cfg.MaxPods, req.LivePods
+	if r, ok := p.cfg.Routes[k]; ok {
+		limit, live = r.Max, p.capacity[r.Runtime].Live
+	}
+	if limit <= live || limit-live > len(req.ReservedDeletions) {
+		return false
+	}
+	held, reserved := 0, 0
+	for id, pd := range p.pods {
+		if pd.phase.Paused() || pd.phase == PhaseWarm || !p.same(pd.kind, k) {
+			continue
+		}
+		held++
+		if pd.phase == PhaseRunning && slices.Contains(req.ReservedDeletions, id) {
+			reserved++
+		}
+	}
+	return held == limit && live+reserved == limit
+}
+
 // makeRoom pauses a lingering pod, or else deletes an idle pod, for a
 // tenant's work: when the budget is
 // full or committed, starts do not cover the work in sight, and any unassigned
@@ -361,6 +392,10 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int, w
 	// demand before charging a vacancy or an in-progress start. A real
 	// start whose original queue is covered becomes anonymous supply.
 	promised := !p.full(req, tg.Kind)
+	committed := promised && !waiting && p.committedRestores(req, tg.Kind)
+	if committed {
+		promised = false
+	}
 	if promised && waiting {
 		return nil
 	}
@@ -403,7 +438,7 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int, w
 	// Give anonymous starts on this backing first refusal. Beyond a
 	// guarantee, only replace unused idle capacity up to the weighted
 	// target. Starts for other tenants do not cover this tenant's work.
-	shared := false
+	shared := committed
 	free := max(0, req.Starting-starting)
 	if free > 0 || promised {
 		// wanted combines sibling kinds. A start used by an earlier

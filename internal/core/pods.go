@@ -312,11 +312,16 @@ func (c *Core) heldOrderLocked() []string {
 // livePods counts the pods that run: every pod the pool knows but the lost
 // and the paused ones (a paused pod runs no pod), and those of them still
 // starting. The policy weighs the budget with them.
-func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capacity) {
+func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capacity, reserved []string) {
 	byRuntime = map[string]policy.Capacity{}
 	for _, p := range c.pool.Pods() {
 		switch p.State {
-		case PodLost, PodPaused:
+		case PodPaused:
+			if p.ReservedDeletion {
+				reserved = append(reserved, p.ID)
+			}
+			continue
+		case PodLost:
 			continue
 		case PodStarting:
 			starting++
@@ -329,7 +334,7 @@ func (c *Core) livePods() (live, starting int, byRuntime map[string]policy.Capac
 		}
 		byRuntime[p.Runtime] = v
 	}
-	return live, starting, byRuntime
+	return live, starting, byRuntime, reserved
 }
 
 // initiatorsOf lists the distinct initiators of the tasks the pod holds, sorted.

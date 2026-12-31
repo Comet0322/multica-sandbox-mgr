@@ -1490,7 +1490,15 @@ func (r *RemoteService) Inventory() Inventory {
 		inv.FailureCounts[k] = n
 	}
 	for _, pd := range list {
-		inv.Pods = append(inv.Pods, pd.info())
+		sp := pd.info()
+		// A pausing donor is still live. Only a deletion with no live
+		// representation can leave both sides absent from the count.
+		if pd.state == PodResuming && pd.after != "" && r.deleting[pd.after] {
+			donor := r.pods[pd.after]
+			_, stale := r.retries["list"]
+			sp.ReservedDeletion = !stale && (donor == nil || donor.state == PodLost)
+		}
+		inv.Pods = append(inv.Pods, sp)
 	}
 	return inv
 }

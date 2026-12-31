@@ -277,7 +277,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
 			return false
 		}
 		claimable := c.source.Claimable()
-		live, starting, capacity := c.livePods()
+		live, starting, capacity, reserved := c.livePods()
 		starts := func(runtime string) int {
 			if runtime == "" {
 				return starting
@@ -299,7 +299,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time) bool {
 		order := c.servedLocked(claimable)
 		req := policy.ClaimRequest{
 			Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
-			LivePods: live, Starting: starting,
+			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
 		ds := c.policy.RequestClaim(req)
 		claim, acquire := c.applyLocked(ds)
