@@ -290,3 +290,45 @@ func TestCancelledBeforeSendDoesNotBackOff(t *testing.T) {
 		t.Fatalf("valid retry got %q", got)
 	}
 }
+
+// The first completion is already queued while the second is still
+// settling. A free replacement appears before the second pause returns.
+func TestCompletionWhileAnotherPauseIsBlocked(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, core.Config{MaxPods: 2, HoldTimeout: time.Hour, DispatchInterval: time.Hour}, tenant("A", policy.TenantSettings{}), tenant("B", policy.TenantSettings{}))
+		for _, id := range []string{"A", "B"} {
+			r.pool.add(id, id)
+			key := ""
+			if id == "B" {
+				key = "issue:1"
+			}
+			r.source.addTask(id, policy.KindPool, id, key, id, 0)
+			r.dispatch()
+			if r.next(id) != id {
+				t.Fatal(id)
+			}
+		}
+		r.source.add("A", "a2", "alice", 0)
+		r.source.add("B", "b2", "bob", time.Minute)
+		r.dispatch()
+		r.core.TaskEnded("A", "A", "done")
+		gate := make(chan struct{})
+		r.pool.pauseGate = gate
+		go r.core.TaskEnded("B", "B", "done")
+		synctest.Wait()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go r.core.Run(ctx)
+		synctest.Wait()
+		if got := r.next("A"); got != "a2" {
+			close(gate)
+			t.Fatalf("first %q", got)
+		}
+		r.pool.add("free", "B")
+		close(gate)
+		synctest.Wait()
+		if got := r.next("free"); got != "b2" {
+			t.Fatalf("second %q", got)
+		}
+	})
+}
