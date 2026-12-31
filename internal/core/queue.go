@@ -20,6 +20,7 @@ type queueSource interface {
 const (
 	queueReadWindow  = 200 * time.Millisecond
 	queueParallelism = 8
+	queueMaxAge      = time.Second
 )
 
 type queueRead struct {
@@ -115,14 +116,41 @@ func (c *Core) readQueue(ctx context.Context, source queueSource, tg policy.Targ
 
 // expireQueuesLocked also invalidates lists for mappings that changed since
 // the last read. A previously empty list can no longer justify lending.
-func (c *Core) expireQueuesLocked(source queueSource) {
+func (c *Core) queueFresh(read queueRead, now time.Time) bool {
+	age := now.Sub(read.started)
+	return read.ok && age >= 0 && age <= min(queueMaxAge, c.cfg.DispatchInterval+queueReadWindow)
+}
+
+func (c *Core) expireQueuesLocked(source queueSource) []policy.Target {
+	now := time.Now()
+	var expired []policy.Target
 	for tg, read := range c.queueReads {
 		version := source.QueueVersion(tg.Tenant, tg.Kind)
 		if version == nil {
 			delete(c.queueReads, tg)
 		}
-		if version != read.version || time.Since(read.started) > c.cfg.DispatchInterval+queueReadWindow {
+		if version != read.version || !c.queueFresh(read, now) {
 			c.policy.PendingUnknown(tg.Tenant, tg.Kind)
+			if version != nil && version == read.version && read.ok {
+				expired = append(expired, tg)
+			}
 		}
 	}
+	// Use stable order for admission under the bounded read deadline.
+	slices.SortFunc(expired, func(a, b policy.Target) int {
+		if a.Tenant != b.Tenant {
+			if a.Tenant < b.Tenant {
+				return -1
+			}
+			return 1
+		}
+		if a.Kind < b.Kind {
+			return -1
+		}
+		if a.Kind > b.Kind {
+			return 1
+		}
+		return 0
+	})
+	return expired
 }

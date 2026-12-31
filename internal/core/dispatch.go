@@ -196,6 +196,9 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 		groups[runtime] = append(groups[runtime], k)
 	}
 	for runtime, kinds := range groups {
+		if observes {
+			c.expireQueuesLocked(source)
+		}
 		c.pool.Want(runtime, c.policy.Wanted(c.servedLocked(claimable), kinds))
 	}
 	var holding []string
@@ -303,6 +306,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 	source, observes := c.source.(queueSource)
 	confirmed := map[policy.Target]queueRead{}
 	var confirmBy time.Time
+	refreshedExpired := false
 	if observes {
 		c.readQueues(ctx, source, c.queueTargets(source, true))
 	}
@@ -339,9 +343,19 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
 		if observes {
-			c.expireQueuesLocked(source)
+			expired := c.expireQueuesLocked(source)
+			if len(expired) != 0 && !refreshedExpired {
+				refreshedExpired = true
+				c.mu.Unlock()
+				c.readQueues(ctx, source, expired)
+				continue
+			}
+			decisionAt := time.Now()
 			req.Registered = func(tg policy.Target) bool {
-				return source.RegisteredTarget(tg.Tenant, tg.Kind)
+				read := c.queueReads[tg]
+				return c.queueFresh(read, decisionAt) &&
+					read.version == source.QueueVersion(tg.Tenant, tg.Kind) &&
+					source.RegisteredTarget(tg.Tenant, tg.Kind)
 			}
 			req.Confirmed = func(tg policy.Target) bool {
 				read := confirmed[tg]
