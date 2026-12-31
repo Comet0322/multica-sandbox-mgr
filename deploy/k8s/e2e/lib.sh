@@ -432,10 +432,15 @@ delete_gateway_replica() {
 }
 # gateway_logs SINCE: the log of every gateway replica since SINCE, the
 # replicas deleted during the run included.
-gateway_logs() {
-	cat "$state"/gateway-deleted-*.log 2>/dev/null || true
+gateway_logs() (
+	[ -d "$state" ] && [ -r "$state" ] && [ -x "$state" ] || return 1
+	shopt -s nullglob
+	local f
+	for f in "$state"/gateway-deleted-*.log; do
+		cat "$f" || return 1
+	done
 	lk logs -l "$GATEWAY" --since-time="$1" --tail=-1 --max-log-requests=10
-}
+)
 
 # --- teardown ----------------------------------------------------------------
 

@@ -54,6 +54,8 @@
 set -euo pipefail
 # shellcheck source=lib.sh
 . "$(dirname "$0")/lib.sh"
+# shellcheck source=absence.sh
+. "$(dirname "$0")/absence.sh"
 
 preflight
 trap teardown EXIT
@@ -272,7 +274,7 @@ comment "$l" "while it lingers"
 tl2=$(wait_tasks "$l" 2 completed 120)
 [ "$(lease_pod "$tl2")" = "$pl" ] || fail "the key's next task ran on $(lease_pod "$tl2"), want the lingering pod $pl"
 [ "$(sandbox_generation "$pl")" = "$genl" ] || fail "$pl went from generation $genl to $(sandbox_generation "$pl"): it was resumed"
-! grep '"msg":"paused pod resumed for its task"' "$state/manager.log" | grep -qF "$pl" || fail "the manager resumed $pl"
+require_absent "$pl" resume <"$state/manager.log" || absence_failed "linger resume log"
 wait_for "$pl to be paused once its linger ends" 180 sandbox_paused "$pl"
 pass "linger: the key's next task ran on the running pod $pl at generation $genl, no resume; after the linger it was paused ($(($(date +%s) - lingered))s)"
 stop_manager
