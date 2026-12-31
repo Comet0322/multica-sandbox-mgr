@@ -84,3 +84,28 @@ rc=0
 : >"$state/gateway-deleted-replica.log"
 if gateway_logs sample | require_absent "$marker"; then exit 1; fi
 echo "PASS: deleted reader status, empty archive, empty and failing live stream"
+
+sed -n '/^privacy_pods() {/,/^}/p; /^pod_logs() {/,/^}/p; /^pod_files_with_secret() {/,/^}/p' "$(dirname "$0")/lib.sh" >"$tmp/pod-readers"
+# shellcheck disable=SC1091
+. "$tmp/pod-readers"
+admin=fixture remote=fixture REMOTE_LABEL=fixture mcp_secret=$marker
+adminctl() {
+	case "$*" in
+		*" get pods "*) echo 'ns pod'; return "$rc" ;;
+		*" wait "*) return "$wait_rc" ;;
+		*" logs "*) cat "$state/live"; return "$rc" ;;
+		*" exec "*) return "$rc" ;;
+		*) return 1 ;;
+	esac
+}
+wait_rc=0
+pod_logs ns pod | require_absent "$marker"
+wait_rc=1
+if pod_logs ns pod >/dev/null; then exit 1; fi
+wait_rc=0
+rc=7
+if pod_logs ns pod >/dev/null || pod_files_with_secret ns pod || privacy_pods >/dev/null; then exit 1; fi
+rc=0
+: >"$state/live"
+if pod_logs ns pod >/dev/null; then exit 1; fi
+echo "PASS: reject unready, empty or failed pod sources"

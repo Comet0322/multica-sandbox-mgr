@@ -306,24 +306,29 @@ c2=$(last_comment "$s2")
 case "$c2" in *"e2e-skill"* | *"mcp-echo"*) fail "the agent with nothing bound got the skill or the MCP server: $c2" ;; esac
 # The server's secret stays between Multica, the manager's relay and the pod's
 # daemon: not in the manager's log, its audit log, or any pod's log.
-leaked=""
 for f in "$state/manager.log" "$state/audit.jsonl" "$state/pods-seen"; do
-	grep -qF "$mcp_secret" "$f" && leaked="$leaked $f"
+	require_absent "$mcp_secret" <"$f" || absence_failed "MCP evidence"
 done
 if [ -n "$admin" ]; then
-	npods=$(each_pod echo | grep -c . || true)
-	[ "$npods" -gt 0 ] || fail "no pod to look for the MCP secret in"
-	each_pod pod_logs >"$state/pod-logs" 2>"$state/pod-logs.err"
-	grep -qF "$mcp_secret" "$state/pod-logs" && leaked="$leaked pod-logs"
-	# Once the task is over, its mcp-config file is gone with the rest of the task.
-	each_pod pod_files_with_secret >"$state/pod-files-with-secret" 2>>"$state/pod-logs.err"
-	[ -s "$state/pod-files-with-secret" ] && leaked="$leaked $(tr '\n' ' ' <"$state/pod-files-with-secret")"
-	echo "the skill's file in the pod: $(each_pod pod_skill_file | head -n 1)"
+	privacy_pods >"$state/privacy-pods" || absence_failed "pod inventory"
+	npods=0
+	: >"$state/pod-logs"
+	: >"$state/pod-files-with-secret"
+	while read -r ns pod; do
+		[ -n "$pod" ] || absence_failed "pod inventory"
+		npods=$((npods+1))
+		pod_logs "$ns" "$pod" </dev/null >>"$state/pod-logs" 2>>"$state/pod-logs.err" || absence_failed "pod logs"
+		pod_files_with_secret "$ns" "$pod" >>"$state/pod-files-with-secret" 2>>"$state/pod-logs.err" || absence_failed "pod files"
+		pod_skill_file "$ns" "$pod" </dev/null >>"$state/skill-files"
+	done <"$state/privacy-pods"
+	[ "$npods" -gt 0 ] || absence_failed "pod inventory"
+	require_absent "$mcp_secret" <"$state/pod-logs" || absence_failed "pod logs"
+	[ ! -s "$state/pod-files-with-secret" ] || absence_failed "pod files"
+	echo "the skill's file in the pod: $(head -n 1 "$state/skill-files")"
 	logs="the logs ($(wc -l <"$state/pod-logs") lines) and HOME files of $npods pods"
 else
 	logs="pods (not checked: no admin context)"
 fi
-[ -z "$leaked" ] || fail "the MCP server's secret appears in:$leaked"
 stop_mcp_echo
 pass "skills-and-mcp: the agent with the skill and MCP server bound saw 'skill e2e-skill (marker $marker)' and 'mcp mcp-echo: echo $marker'; the agent with none bound saw neither; the secret is not in the manager's log, its audit log or $logs"
 

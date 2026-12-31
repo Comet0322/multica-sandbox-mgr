@@ -383,24 +383,30 @@ stop_mcp_echo() {
 	wait "$mcpecho" 2>/dev/null || true
 	mcpecho=""
 }
-# each_pod COMMAND: run COMMAND NAMESPACE POD for every pod of the manager's
-# (the kind namespace's, or the sandbox service's).
-each_pod() {
+# Snapshot once so the log and HOME checks cover exactly the same pods.
+privacy_pods() {
 	if [ -n "$remote" ]; then
 		adminctl --context "$admin" get pods -A -l "$REMOTE_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
 	else
 		adminctl --context "$admin" -n "$NS" get pods -l "$LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}'
-	fi | while read -r n p; do "$1" "$n" "$p"; done || true
+	fi
 }
 # pod_logs and pod_files_with_secret (the files under the pod's HOME that hold
 # the MCP secret), through the admin context: the manager's own kubeconfig may
 # not read logs or exec.
-pod_logs() { adminctl --context "$admin" -n "$1" logs "$2" --all-containers; }
+pod_logs() {
+	adminctl --context "$admin" -n "$1" wait --for=condition=Ready "pod/$2" --timeout=45s >/dev/null || return 1
+	adminctl --context "$admin" -n "$1" logs "$2" --all-containers |
+		awk '/[^[:space:]]/ { seen = 1 } {print} END {if (!seen) exit 1}'
+}
 pod_skill_file() {
 	adminctl --context "$admin" -n "$1" exec "$2" -- find /home/pod/workspaces -path '*/.claude/skills/e2e-skill/SKILL.md' 2>/dev/null || true
 }
 pod_files_with_secret() {
-	adminctl --context "$admin" -n "$1" exec -i "$2" -- sh -c 'grep -rlF -f - /home/pod 2>/dev/null' <<<"$mcp_secret" | sed "s|^|$2:|" || true
+	adminctl --context "$admin" -n "$1" exec -i "$2" -- sh -c '
+		grep -rlF -f - /home/pod
+		case $? in 0|1) exit 0 ;; *) exit 2 ;; esac
+	' <<<"$mcp_secret"
 }
 
 # --- the locked deployment (deploy/locked) ---------------------------------------
