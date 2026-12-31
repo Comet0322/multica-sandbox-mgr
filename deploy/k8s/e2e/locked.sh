@@ -224,7 +224,7 @@ for _ in $(seq 150); do
 	sleep 2
 done
 sleep 5
-gw_deleted=$(delete_gateway_replica "$start")
+delete_gateway_replica "$start"
 gw_deleted_at=$(date -u +%FT%T.%NZ)
 # The object store, from a running pod of the locked runtime while the tasks
 # run: the service moves every snapshot byte, so the namespace's
@@ -266,11 +266,13 @@ wait_for "pipeline $main_pipeline on main to finish" 180 pipeline_done "$main_pi
 # The gateway runs two replicas and kubectl prints their logs one pod after
 # the other, so one session's lines are put back in time order (fractions
 # padded: RFC 3339 drops trailing zeros).
+wait "$gw_reader" || absence_failed "deleted gateway log reader"
+[ -s "$state/gateway-deleted-$gw_deleted.log" ] || absence_failed "deleted gateway log"
 gateway_logs "$start" | grep -E '"msg":"(llm|git|mcp) call"' |
-	jq -c -s 'sort_by(.time | capture("^(?<s>[^.Z]*)(\\.(?<f>[0-9]+))?") | [.s, ((.f // "") + "000000000")[:9]])[]' >"$state/gateway-audit.jsonl" || true
+	jq -c -s 'sort_by(.time | capture("^(?<s>[^.Z]*)(\\.(?<f>[0-9]+))?") | [.s, ((.f // "") + "000000000")[:9]])[]' >"$state/gateway-audit.jsonl" || absence_failed "gateway audit"
 # Requests only, one line each: `http <-- 200, user: null(10.244.1.9), req:
 # 'GET /is-number', bytes: 0/4083`; not the mirror's startup lines.
-lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || true
+lk logs deploy/package-mirror --since-time="$start" | grep -E '^http <-- ' >"$state/mirror-access.log" || absence_failed "mirror log"
 # mirror_calls METHOD PATH [STATUS]: how many requests for exactly that path
 # the mirror logged (STATUS is an extended regular expression).
 mirror_calls() { grep -cE "^http <-- ${3:-[0-9]+}, user: [^,]*, req: '$1 $2'" "$state/mirror-access.log" || true; }
@@ -527,7 +529,7 @@ last_comment "$ih" | grep -q 'branch locked-hold found' || fail "the resumed tas
 pass "locked hold: task $th1 wrote an unpushed commit in the workspaces of $ph; the hold paused it (Paused in the service, generation $hgen1); the key's next task $th2 was resumed on $ph (generation $hgen2) and found it ($(last_comment "$ih" | grep -o 'branch locked-hold found at [0-9a-f]*'))"
 
 stop_manager
-for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-*; do
+for f in "$state/manager.log" "$state/audit.jsonl" "$state/gateway-audit.jsonl" "$state/mirror-access.log" "$state"/comment-{in-project,no-project,reporter,no-access}; do
 	require_absent "$vkey" <"$f" || absence_failed "locked privacy files"
 done
 gateway_logs "$start" | require_absent "$vkey" || absence_failed "gateway logs"
