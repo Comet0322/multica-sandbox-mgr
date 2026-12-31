@@ -227,10 +227,25 @@ func TestARestartedManagerHandsATaskOnlyForARuntimeTheDaemonClaimsFor(t *testing
 // more is claimed, and /readyz and the inventory say why; once it can, the
 // manager carries on.
 func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
+	t.Run("acquisition", func(t *testing.T) { checkWriteOutage(t, false) })
+	t.Run("claim in flight", func(t *testing.T) { checkWriteOutage(t, true) })
+}
+
+func checkWriteOutage(t *testing.T, inFlight bool) {
 	w := newServiceWorld(t)
 	h := w.manager(1, 1)
 	pods := h.startedPods(1)
-	w.store.failWith(errors.New("connection refused"))
+	fail := func() { w.store.failWith(errors.New("connection refused")) }
+	if inFlight {
+		w.upstream.intercept(func(_ http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/tasks/claim") {
+				fail()
+			}
+			return false
+		})
+	} else {
+		fail()
+	}
 	w.upstream.enqueueIssue("t1", "issue-1")
 	h.dispatch()
 	if got := pods[0].pollBatch(); len(got) != 0 {
@@ -244,12 +259,20 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 	}
 	w.upstream.enqueueIssue("t2", "issue-2")
 	h.dispatch()
-	if n := w.upstream.claimCount(); n != 0 {
-		t.Fatalf("claims = %d before recording the acquisition, want 0", n)
+	want := 0
+	if inFlight {
+		want = 1
+	}
+	if n := w.upstream.claimCount(); n != want {
+		t.Fatalf("claims during outage = %d, want %d", n, want)
 	}
 
+	w.upstream.intercept(nil)
 	w.store.failWith(nil)
-	h.dispatch()
+	// A claim already in flight recovers on the pod's poll alone.
+	if !inFlight {
+		h.dispatch()
+	}
 	if n := w.upstream.claimCount(); n != 1 {
 		t.Fatalf("claims = %d after recovery, want 1", n)
 	}
@@ -258,6 +281,16 @@ func TestADatabaseThatCannotBeWrittenStopsDispatch(t *testing.T) {
 	}
 	if st := w.store.task("t1").State; st != core.TaskHanded {
 		t.Fatalf("t1 is %q in the record, want handed", st)
+	}
+	// Until start, the daemon can retry the same handoff on a lost reply.
+	if code := pods[0].report("t1", "start"); code != http.StatusOK {
+		t.Fatalf("t1 start: %d", code)
+	}
+	if got := pods[0].pollBatch(); len(got) != 0 {
+		t.Fatalf("second poll got %v, want nothing", got)
+	}
+	if w.upstream.claimCount() != 1 || w.upstream.queued() != 1 {
+		t.Fatal("recovery must leave t2 queued without reclaiming t1")
 	}
 	if code, status, _ := readiness(t, h.podAPI.URL); code != http.StatusOK || status != "ok" {
 		t.Fatalf("/readyz = %d %s once the record is written, want 200 ok", code, status)
