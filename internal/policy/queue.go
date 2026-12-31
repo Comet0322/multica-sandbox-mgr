@@ -427,7 +427,7 @@ func (p *Policy) committedRestores(req ClaimRequest, k Kind) bool {
 			continue
 		}
 		held++
-		if pd.phase == PhaseRunning && slices.Contains(req.ReservedDeletions, id) {
+		if pd.phase == PhaseRunning && slices.Contains(req.ReservedDeletions, id) && p.matches(id, k) {
 			reserved++
 		}
 	}

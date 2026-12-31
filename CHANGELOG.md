@@ -27,6 +27,12 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ### Fixed
 
+- Keep a shared warm pod available to another eligible workspace when
+  the first workspace has a ready alternative in a two-pod pool of
+  warm candidates. Preserve fair order.
+- Check confirmed resumes awaiting deletion on the same backing before
+  renewing a surplus idle pod. Live inventory counts stay unchanged.
+
 - After an idle placement on a periodic tick, check fair order once
   more for a queued task with a ready idle pod. A changed task still
   follows its actual owner. No new configuration or migration is needed.

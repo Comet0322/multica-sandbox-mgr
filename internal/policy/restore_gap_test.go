@@ -6,7 +6,7 @@ import (
 )
 
 func TestReservedDeletionAfterAcquireMiss(t *testing.T) {
-	for _, mode := range []string{"reserved", "real hole", "no confirmation", "different backing", "cancelled", "already live", "duplicate", "in progress"} {
+	for _, mode := range []string{"reserved", "real hole", "no confirmation", "different backing", "unknown runtime", "mismatched runtime", "cancelled", "already live", "duplicate", "in progress"} {
 		t.Run(mode, func(t *testing.T) {
 			p, r := turnover(t, []int{7, 2, 2, 4, 5}, []int{2, 12, 14, 0, 10})
 			for _, z := range []string{"a", "b", "e"} {
@@ -30,15 +30,20 @@ func TestReservedDeletionAfterAcquireMiss(t *testing.T) {
 				p.PodLost("a0", "failed", "lost")
 			case "no confirmation":
 				r.ReservedDeletions = nil
-			case "different backing":
+			case "different backing", "unknown runtime", "mismatched runtime":
 				p.cfg.Routes = map[Kind]Route{KindPool: {Runtime: "x", Max: 20}, KindClean: {Runtime: "y", Max: 1, Clean: true}}
 				p.cfg.Runtime = func(id string) string {
 					if id == "b0" {
+						if mode == "unknown runtime" {
+							return ""
+						}
 						return "y"
 					}
 					return "x"
 				}
-				p.pods["b0"].kind = KindClean
+				if mode == "different backing" {
+					p.pods["b0"].kind = KindClean
+				}
 				r.Capacity = map[string]Capacity{"x": {Live: 19}}
 			case "cancelled":
 				p.PodLost("b0", "failed", "lost")

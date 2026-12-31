@@ -90,3 +90,22 @@ func TestExclusiveEligibility(t *testing.T) {
 		})
 	}
 }
+
+func TestIdleFollowupLeavesWarmPairAndReplacementAlone(t *testing.T) {
+	p, r := turnover(t, []int{1, 2, 2, 2, 3}, []int{1, 1, 0, 0, 0})
+	p.PodAcquired("shared", "a", "b")
+	p.PodAcquired("exclusive", "a")
+	r.IdleOnly = true
+	r.ReservedDeletions = []string{"b0"}
+	if ds := p.RequestClaim(r); len(ds) != 0 || len(p.startingFor) != 0 {
+		t.Fatal(ds, p.startingFor)
+	}
+	r.IdleOnly = false
+	ds := p.RequestClaim(r)
+	if len(ds) != 1 {
+		t.Fatal(ds)
+	}
+	if c, ok := ds[0].(Claim); !ok || c.Tenant != "a" || c.Pod != "exclusive" {
+		t.Fatal(ds)
+	}
+}

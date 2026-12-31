@@ -110,3 +110,27 @@ its remaining share and quota. Matching excludes incompatible clean
 placements and existing issue owners. Retain the previous precedence
 for already claimed tasks and returning guarantees. A tie after accounting
 for available starts still favors reuse. No new flag or schema is needed.
+
+### Dispatch with two warm pods
+
+Keep the first eligible tenant in fair order. For known work without an
+owner in a single-kind round, check whether exactly two compatible warm
+pods remain unclaimed. If the first tenant can use both and another
+eligible tenant needs the selected pod, prefer the alternative when no
+other eligible tenant needs it. Check registration and current readiness.
+A tenant unable to use either pod does not affect the choice. The next
+claim still goes through fair order. An idle-only follow-up cannot use
+this path.
+
+### Capacity during a deletion-backed restore
+
+The service uses a single primary key for sandbox IDs across runtimes.
+After an acquisition miss, a paused owner can have an accepted resume
+waiting for deletion confirmation. Count it only for the decision to
+reclaim surplus idle capacity, with a current inventory, an absent or
+lost donor, and a running placement on the same backing. Verify the
+runtime on routed pools. All missing slots must be explained by distinct
+owners, with no starts and enough matching placements including idle
+pods to fill the backing. Otherwise retain the vacancy. Live inventory
+and its monitoring metrics keep their physical meaning. No additional
+storage, configuration or upgrade step is required.
