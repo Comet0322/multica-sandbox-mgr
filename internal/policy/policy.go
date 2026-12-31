@@ -215,6 +215,8 @@ type taskState struct {
 }
 
 type claimInFlight struct {
+	probed      *pendingList
+	previous    Target
 	matchedWarm bool
 	hint        *Pending // expected queue head, never authoritative for placement
 	id          ClaimID

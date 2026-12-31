@@ -257,3 +257,36 @@ func TestClaimBlockedDuringPartialRegistration(t *testing.T) {
 		})
 	}
 }
+
+type cancelBeforeSend struct {
+	*fakePool
+	cancel context.CancelFunc
+}
+
+func (p cancelBeforeSend) CanClaim(pod, tenant string, k policy.Kind) bool {
+	ready := p.fakePool.CanClaim(pod, tenant, k)
+	if ready {
+		p.cancel()
+	}
+	return ready
+}
+
+func TestCancelledBeforeSendDoesNotBackOff(t *testing.T) {
+	r := newRig(t, core.Config{MaxPods: 1, Backoff: time.Hour}, tenant("A", policy.TenantSettings{}))
+	r.pool.add("p", "A")
+	r.dispatch()
+	before, _, _ := r.source.snapshot()
+	r.source.add("A", "a", "alice", 0)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	r.core.Connect(r.source, cancelBeforeSend{r.pool, cancel})
+	r.core.DispatchOnce(ctx)
+	if claims, _, _ := r.source.snapshot(); ctx.Err() == nil || len(claims) != len(before) {
+		t.Fatalf("cancelled before send: %v", claims)
+	}
+	r.core.Connect(r.source, r.pool)
+	r.dispatch()
+	if got := r.next("p"); got != "a" {
+		t.Fatalf("valid retry got %q", got)
+	}
+}

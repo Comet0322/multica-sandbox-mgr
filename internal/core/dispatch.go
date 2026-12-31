@@ -326,7 +326,7 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 		}
 		if !c.canDispatch(ctx) {
 			c.mu.Lock()
-			c.applyLocked(c.policy.ClaimReturned(claim.ID, nil, true))
+			c.policy.CancelClaim(claim.ID)
 			c.mu.Unlock()
 			return false
 		}

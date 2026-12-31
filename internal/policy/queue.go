@@ -157,7 +157,8 @@ func (p *Policy) pendingOwner(tg Target) *podState {
 
 // claimSent records a claim sent for a target: when no queued task of its
 // pending list accounts for it, it is the one claim allowed per list.
-func (p *Policy) claimSent(tg Target) {
+func (p *Policy) claimSent(claim *claimInFlight) {
+	tg := claim.target
 	l := p.pending[tg]
 	if l == nil {
 		return
@@ -168,7 +169,8 @@ func (p *Policy) claimSent(tg Target) {
 			n++
 		}
 	}
-	if n > len(l.queued) {
+	if n > len(l.queued) && !l.probed {
+		claim.probed = l
 		l.probed = true
 	}
 }
@@ -359,8 +361,8 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		}
 		p.inFlight[r.id] = r
 		pd.claim = r
-		p.lastTarget = tg
-		p.claimSent(tg)
+		r.previous, p.lastTarget = p.lastTarget, tg
+		p.claimSent(r)
 		return append(ds, Claim{Tenant: tg.Tenant, Kind: tg.Kind, ID: r.id, Pod: pd.id})
 	}
 	return ds
@@ -755,6 +757,23 @@ func (p *Policy) probing(tg Target) bool {
 func (p *Policy) ExpectedIdle(id ClaimID, task string) bool {
 	r := p.inFlight[id]
 	return r != nil && r.hint != nil && r.hint.ID == task && r.pod.phase == PhaseIdle
+}
+
+// CancelClaim releases an unsent selection without treating the upstream
+// as empty or failed. A newer list or later selection keeps its own state.
+func (p *Policy) CancelClaim(id ClaimID) {
+	r := p.inFlight[id]
+	if r == nil {
+		return
+	}
+	delete(p.inFlight, id)
+	r.pod.claim = nil
+	if r.probed != nil && p.pending[r.target] == r.probed {
+		r.probed.probed = false
+	}
+	if p.nextClaim == id {
+		p.lastTarget = r.previous
+	}
 }
 
 // ClaimReturned records a claim's outcome: the task it returned, nil when it
