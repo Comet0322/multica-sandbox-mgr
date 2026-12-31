@@ -25,6 +25,17 @@ Images are tagged with the version: `multica-sandbox-manager:vX.Y.Z` and
 
 ## [Unreleased]
 
+### Fixed
+
+- Recheck fair order for each pod in a registration batch and each owned
+  task completion. Give missing registrations a shared 15 ms deadline
+  before assigning a surplus warm slot, and stop new claims on a known
+  leadership loss or dispatch record write failure.
+- Return surplus idle capacity when anonymous starts still leave weighted
+  demand uncovered. Keep running tasks and reservations intact. See
+  [ADR 0014](docs/adr/0014-dispatch-after-a-batch-of-pod-events.md).
+  No additional manager migration or deployment change is required.
+
 ## [v0.6.0] - 2026-12-29
 
 ### Added
