@@ -338,6 +338,9 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			}
 			continue
 		}
+		if pd.phase == PhaseWarm && len(req.Kinds) == 1 && p.pendingOwner(tg) == nil && len(p.unclaimed(tg)) > 0 {
+			pd = p.exclusiveWarm(tg, pd, req)
+		}
 		p.nextClaim++
 		r := &claimInFlight{id: p.nextClaim, pod: pd, target: tg, matchedWarm: matchedWarm}
 		if rest := p.unclaimed(tg); len(rest) > 0 {
@@ -351,6 +354,44 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 		return append(ds, Claim{Tenant: tg.Tenant, Kind: tg.Kind, ID: r.id, Pod: pd.id})
 	}
 	return ds
+}
+
+// exclusiveWarm preserves the chosen tenant and kind. When the only
+// two queued users of a pair have a single feasible matching, keep
+// the shared pod for the user who cannot take the alternative.
+func (p *Policy) exclusiveWarm(first Target, selected *podState, req ClaimRequest) *podState {
+	var other *podState
+	for _, pd := range p.pods {
+		if pd == selected || pd.phase != PhaseWarm || pd.claim != nil || !p.matches(pd.id, first.Kind) {
+			continue
+		}
+		if other != nil {
+			return selected
+		}
+		other = pd
+	}
+	if other == nil || !other.tenants[first.Tenant] {
+		return selected
+	}
+	var second string
+	for _, id := range req.Tenants {
+		tg := Target{id, first.Kind}
+		if id == first.Tenant || len(p.unclaimed(tg)) == 0 || p.probing(tg) || !p.claimable(tg, req) || !p.mayTakePod(id) || p.pendingOwner(tg) != nil {
+			continue
+		}
+		if !p.clean(first.Kind) && p.idlePod(id, first.Kind, nil) != nil {
+			continue
+		}
+		if second != "" {
+			return selected
+		}
+		second = id
+	}
+	if second == "" || !selected.tenants[second] || !p.ready(selected, second, first.Kind) ||
+		(other.tenants[second] && p.ready(other, second, first.Kind)) || !p.ready(other, first.Tenant, first.Kind) {
+		return selected
+	}
+	return other
 }
 
 // roomFor deletes an idle pod to make room for a target that may take a
