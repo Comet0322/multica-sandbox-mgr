@@ -118,3 +118,8 @@ func (d Resume) String() string { return fmt.Sprintf("resume %s", d.Pod) }
 func (d Fail) String() string { return fmt.Sprintf("fail %s (%s)", d.Task, d.Reason) }
 
 func (d EndLease) String() string { return fmt.Sprintf("end-lease %s (%s)", d.Task, d.Reason) }
+
+// ConfirmDemand asks the core to read the current queue before a retirement.
+type ConfirmDemand struct{ Target Target }
+
+func (ConfirmDemand) decision() {}

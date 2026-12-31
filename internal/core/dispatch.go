@@ -179,7 +179,15 @@ func (c *Core) DispatchOnce(ctx context.Context) {
 	defer c.timeTick.since(time.Now())
 	c.readPending(ctx)
 	claimable := c.source.Claimable()
+	source, observes := c.source.(queueSource)
+	if observes {
+		c.readQueues(ctx, source, c.queueTargets(source, true))
+		claimable = source.QueueTenants()
+	}
 	c.mu.Lock()
+	if observes {
+		c.expireQueuesLocked(source)
+	}
 	c.healHeldLocked()
 	c.tickLocked()
 	groups := map[string][]policy.Kind{}
@@ -219,6 +227,10 @@ func (c *Core) servedLocked(ids []string) []string {
 // policy, which orders claims by it. A tenant whose list could not be read is
 // claimed from as if no list were read.
 func (c *Core) readPending(ctx context.Context) {
+	if source, ok := c.source.(queueSource); ok {
+		c.readQueues(ctx, source, c.queueTargets(source, false))
+		return
+	}
 	for _, id := range c.source.Claimable() {
 		for _, kind := range c.cfg.Kinds {
 			start := time.Now()
@@ -288,11 +300,20 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 	var tried []policy.Target
 	exhausted := map[string]bool{}
 	missedAt := map[string]int{}
+	source, observes := c.source.(queueSource)
+	confirmed := map[policy.Target]queueRead{}
+	var confirmBy time.Time
+	if observes {
+		c.readQueues(ctx, source, c.queueTargets(source, true))
+	}
 	for {
 		if !c.canDispatch(ctx) {
 			return false
 		}
 		claimable := c.source.Claimable()
+		if observes {
+			claimable = source.QueueTenants()
+		}
 		live, starting, capacity, reserved := c.livePods()
 		starts := func(runtime string) int {
 			if runtime == "" {
@@ -317,11 +338,44 @@ func (c *Core) claimRound(ctx context.Context, deadline time.Time, tick bool) bo
 			RefreshCapacity: refreshCapacity, IdleOnly: idleOnly, Tenants: order, Kinds: c.cfg.Kinds, Exclude: tried, NoCapacity: exhausted[""], Exhausted: exhausted, Capacity: capacity,
 			LivePods: live, Starting: starting, ReservedDeletions: reserved,
 		}
+		if observes {
+			c.expireQueuesLocked(source)
+			req.Registered = func(tg policy.Target) bool {
+				return source.RegisteredTarget(tg.Tenant, tg.Kind)
+			}
+			req.Confirmed = func(tg policy.Target) bool {
+				read := confirmed[tg]
+				return read.ok && read.newDemand && read == c.queueReads[tg] &&
+					read.version == source.QueueVersion(tg.Tenant, tg.Kind) &&
+					time.Since(read.started) <= queueReadWindow
+			}
+		}
 		refreshCapacity = false
 		ds := c.policy.RequestClaim(req)
+		confirm, needsConfirmation := policy.ConfirmDemand{}, false
+		if len(ds) > 0 {
+			confirm, needsConfirmation = ds[len(ds)-1].(policy.ConfirmDemand)
+			if needsConfirmation {
+				ds = ds[:len(ds)-1]
+			}
+		}
 		claim, acquire := c.applyLocked(ds)
 		c.mu.Unlock()
 		c.settle(ctx)
+		if needsConfirmation {
+			tg := confirm.Target
+			if _, attempted := confirmed[tg]; attempted || len(confirmed) >= queueParallelism {
+				tried = append(tried, tg)
+				continue
+			}
+			if confirmBy.IsZero() {
+				confirmBy = time.Now().Add(queueReadWindow)
+			}
+			readCtx, cancel := context.WithDeadline(ctx, confirmBy)
+			confirmed[tg] = c.readQueue(readCtx, source, tg)
+			cancel()
+			continue
+		}
 		if claim == nil {
 			if acquire == nil {
 				return len(ds) > 0

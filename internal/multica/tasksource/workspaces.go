@@ -101,6 +101,7 @@ func (s *workspaceSet) apply(next []WorkspaceConfig, connect func(WorkspaceConfi
 	}
 	for _, ws := range s.order {
 		if byID[ws.cfg.WorkspaceID] == nil {
+			ws.queueEpoch++
 			ws.removed = true
 			s.draining = append(s.draining, ws)
 			res.Removed = append(res.Removed, ws.cfg.WorkspaceID)

@@ -86,7 +86,8 @@ type workspace struct {
 	// removed is set when the workspace was dropped; it stays until the core
 	// closes it (its drain ended), and is served again as the same object if
 	// it comes back first.
-	removed bool
+	removed    bool
+	queueEpoch uint64
 }
 
 // kindSet is a workspace's runtimes of one kind.

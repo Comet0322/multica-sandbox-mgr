@@ -68,12 +68,14 @@ type Config struct {
 // and calls the TaskSource and the Pool only without it, except for the
 // Pool's methods that answer from its own state.
 type Core struct {
-	cfg    Config
-	log    *slog.Logger
-	clock  *Clock
-	source TaskSource
-	pool   Pool
-	store  Store
+	queueReads  map[policy.Target]queueRead
+	queueCursor int
+	cfg         Config
+	log         *slog.Logger
+	clock       *Clock
+	source      TaskSource
+	pool        Pool
+	store       Store
 
 	// The costs of the dispatch tick and the calls it makes (Timings).
 	timeTick, timePending, timeClaim, timeWrite timer

@@ -193,6 +193,12 @@ func (p *Policy) claimAnswered(tg Target, t *Task, failed bool) {
 // ClaimRequest asks for a claim, with what the caller knows of the pods the
 // policy does not hold.
 type ClaimRequest struct {
+	// Registered limits actual claims to targets with a daemon registration.
+	// Demand for other targets can still provision capacity.
+	Registered func(Target) bool
+	// Confirmed is required before retiring a pod for unclaimed demand.
+	Confirmed func(Target) bool
+
 	// First evaluation of a new dispatch tick, before any Acquire retries.
 	RefreshCapacity bool
 	// ReservedDeletions names accepted restore owners absent from LivePods
@@ -270,6 +276,10 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 	for _, tg := range p.claimOrder(req) {
 		runtime := p.cfg.Routes[tg.Kind].Runtime
 		req := p.local(req, tg.Kind)
+		registered := req.Registered == nil || req.Registered(tg)
+		if !registered && len(p.unclaimed(tg)) == 0 {
+			continue
+		}
 		if !p.claimable(tg, req) {
 			continue
 		}
@@ -344,7 +354,7 @@ func (p *Policy) RequestClaim(req ClaimRequest) []Decision {
 			}
 			continue
 		}
-		if !p.ready(pd, tg.Tenant, tg.Kind) {
+		if !registered || !p.ready(pd, tg.Tenant, tg.Kind) {
 			if req.IdleOnly {
 				return nil
 			}
@@ -541,6 +551,9 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int, w
 		}
 	}
 	if linger != nil && !shared {
+		if !waiting && req.Confirmed != nil && !req.Confirmed(tg) {
+			return ConfirmDemand{Target: tg}
+		}
 		p.startingFor = append(p.startingFor, tg)
 		return p.hold(linger, p.cfg.Now(), "")
 	}
@@ -614,6 +627,9 @@ func (p *Policy) makeRoom(tg Target, req ClaimRequest, covered map[Target]int, w
 	}
 	if best == nil {
 		return nil
+	}
+	if !waiting && req.Confirmed != nil && !req.Confirmed(tg) {
+		return ConfirmDemand{Target: tg}
 	}
 	d := p.delete(best, Delete{Pod: best.id, Reason: reasonRoom})
 	p.startingFor = append(p.startingFor, tg)

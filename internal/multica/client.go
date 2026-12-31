@@ -68,16 +68,11 @@ func (c *Client) Identity(ctx context.Context) (string, error) {
 	if id != "" {
 		return id, nil
 	}
-	var me struct {
-		ID string `json:"id"`
+	account, err := c.Connect().AccountID(ctx)
+	if err != nil {
+		return "", err
 	}
-	if err := c.Connect().call(ctx, http.MethodGet, "/api/me", nil, &me); err != nil {
-		return "", fmt.Errorf("look up the account: %w", err)
-	}
-	if me.ID == "" {
-		return "", errors.New("look up the account: no account ID in the answer")
-	}
-	sum := sha256.Sum256([]byte(c.base + "\x00" + me.ID))
+	sum := sha256.Sum256([]byte(c.base + "\x00" + account))
 	id = "sandbox-manager-" + hex.EncodeToString(sum[:])[:24]
 	c.mu.Lock()
 	c.daemonID = id
@@ -203,4 +198,18 @@ func (c *Client) newProxy() *httputil.ReverseProxy {
 			http.Error(w, "upstream unavailable", http.StatusBadGateway)
 		},
 	}
+}
+
+// AccountID identifies the authenticated user behind this connection.
+func (c *Conn) AccountID(ctx context.Context) (string, error) {
+	var me struct {
+		ID string `json:"id"`
+	}
+	if err := c.call(ctx, http.MethodGet, "/api/me", nil, &me); err != nil {
+		return "", fmt.Errorf("look up the account: %w", err)
+	}
+	if me.ID == "" {
+		return "", errors.New("look up the account: no account ID in the answer")
+	}
+	return me.ID, nil
 }

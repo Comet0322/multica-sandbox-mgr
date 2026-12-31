@@ -370,6 +370,38 @@ func (s *Source) Claimable() []string {
 	return out
 }
 
+// QueueTenants lists workspaces eligible for queue observation.
+func (s *Source) QueueTenants() []string {
+	var ids []string
+	for _, ws := range s.ws.served() {
+		ids = append(ids, ws.cfg.WorkspaceID)
+	}
+	return ids
+}
+
+type queueVersion struct {
+	ws       *workspace
+	epoch    uint64
+	revision uint64
+}
+
+// QueueVersion identifies the workspace and registration used by a read.
+func (s *Source) QueueVersion(tenant string, kind policy.Kind) any {
+	s.ws.mu.Lock()
+	defer s.ws.mu.Unlock()
+	ws := s.ws.byID[tenant]
+	if ws == nil || ws.of(kind) == nil {
+		return nil
+	}
+	return queueVersion{ws, ws.queueEpoch, ws.of(kind).QueueRevision()}
+}
+
+// RegisteredTarget reports actual registration for this kind only.
+func (s *Source) RegisteredTarget(tenant string, kind policy.Kind) bool {
+	ws := s.ws.get(tenant)
+	return ws != nil && ws.of(kind) != nil && len(ws.of(kind).IDs()) > 0
+}
+
 // Pending reads a workspace's pending list. The server keeps one per runtime,
 // so a workspace costs one read per manager runtime there; the lists are
 // merged.
@@ -382,12 +414,26 @@ func (s *Source) Pending(ctx context.Context, tenant string, kind policy.Kind) (
 	if rt == nil {
 		return nil, fmt.Errorf("workspace %s has no %s runtimes", tenant, kind)
 	}
-	tasks, err := rt.Pending(ctx, rt.IDs())
+	version := s.QueueVersion(tenant, kind)
+	ids, err := rt.QueueIDs(ctx)
 	if err != nil {
 		return nil, err
 	}
+	if ctx.Err() != nil || version == nil || s.ws.get(tenant) != ws || s.QueueVersion(tenant, kind) != version {
+		return nil, fmt.Errorf("queue mapping changed before read")
+	}
+	tasks, err := rt.Pending(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	if ctx.Err() != nil || s.QueueVersion(tenant, kind) != version {
+		return nil, fmt.Errorf("queue mapping changed during read or request expired")
+	}
 	list := make([]policy.Pending, 0, len(tasks))
 	for _, t := range tasks {
+		if t.ID == "" || t.Status != policy.StatusQueued && t.Status != "dispatched" {
+			return nil, fmt.Errorf("invalid task in pending list")
+		}
 		list = append(list, policy.Pending{ID: t.ID, Key: (multica.ClaimedTask{IssueID: t.IssueID}).Key(), Priority: t.Priority, CreatedAt: t.Created(), Status: t.Status})
 	}
 	return list, nil
